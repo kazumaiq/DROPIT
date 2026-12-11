@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dropit-music-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-02-01",
+  "observability": {
+    "enabled": true
+  },
+  // Cloudflare Workers Automatic Provisioning:
+  // Leaving out database_id lets Cloudflare automatically create & bind the D1 database
+  // on first deploy (both via GitHub Workers Builds and via `npx wrangler deploy`).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dropit-db",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "BOT_NAME": "DROPIT",
+    "ADMIN_IDS": "881379104",
+    "REQUIRED_CHANNEL": "@kazumaiqq",
+    "REQUIRED_CHANNEL_URL": "https://t.me/kazumaiqq"
+  }
+}

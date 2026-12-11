@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local `npm run dev` (NEVER commit real tokens!)
+BOT_TOKEN=1234567890:YOUR_TELEGRAM_BOT_TOKEN_HERE
+# Optional secret to protect /webhook and /setup?secret=...
+WEBHOOK_SECRET=change_me_to_random_secret_string
+# Optional comma-separated extra admin IDs (881379104 is included by default)
+ADMIN_IDS=881379104
