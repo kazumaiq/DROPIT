@@ -487,7 +487,7 @@ export async function downloadTrack(
   const audioPromise = (async (): Promise<DownloadedAudio | null> => {
     switch (track.provider) {
       case 'youtube':
-        return downloadYouTubeTrack(track, ctx.quality);
+        return downloadYouTubeTrack(track, ctx.quality, ctx);
       case 'skysound':
         return downloadDirectMp3(track, 'https://skysound7.net/');
       case 'muzofond':

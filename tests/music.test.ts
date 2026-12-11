@@ -10,6 +10,12 @@ import { cleanSearchQuery } from '../src/music/metadata';
 import { parseDriveMusicHtml } from '../src/music/providers/drivemusic';
 import { parseDurationString, parseHitmotopHtml } from '../src/music/providers/hitmotop';
 import { parseMorsMusicHtml } from '../src/music/providers/morsmusic';
+import {
+  downloadViaGdStudio,
+  downloadViaOdesliBridge,
+  gdStudioMd5,
+  makeGdStudioSign,
+} from '../src/music/providers/mp3bridges';
 import { parseMp3xaHtml } from '../src/music/providers/mp3xa';
 import { parseMuzmoHtml } from '../src/music/providers/muzmo';
 import { parseMuzofondHtml } from '../src/music/providers/muzofond';
@@ -21,6 +27,7 @@ import {
   extractYouTubeVideoId,
   parseYouTubeMusicSearch,
   parseYouTubeWebSearch,
+  raceAbortableWave,
 } from '../src/music/providers/youtube';
 import {
   isValidAudioBytes,
@@ -597,5 +604,112 @@ https://cdn.example.com/seg2.mp3
       duration: 134,
       coverUrl: 'https://i.ytimg.com/vi/ykF-c68qTaI/hqdefault.jpg',
     });
+  });
+
+  it('computes exact GDStudio custom MD5 hashes and request signatures', () => {
+    expect(gdStudioMd5('')).toBe('c4e06cfe8f2923edbb6f2a04b7215560');
+    const sig = makeGdStudioSign('ykF-c68qTaI', '1765468000', 'music.gdstudio.xyz', '2026.09.25');
+    expect(sig).toBe('1E62ED37');
+  });
+
+  it('downloads strict MP3 via GDStudio ytmusic and Odesli->MusicFab Spotify bridge', async () => {
+    const validMp3 = new Uint8Array(16_000);
+    validMp3.set([0x49, 0x44, 0x33, 0x04, 0x00, 0x00], 0);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://music.gdstudio.xyz/time') {
+        return new Response('1765468000', { status: 200 });
+      }
+      if (url.startsWith('https://music.gdstudio.xyz/api.php')) {
+        return Response.json({ url: 'https://cdn.gdstudio.xyz/krushdance.mp3', br: 320 });
+      }
+      if (url === 'https://cdn.gdstudio.xyz/krushdance.mp3') {
+        return new Response(validMp3, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+      }
+      if (url.startsWith('https://api.song.link/v1-alpha.1/links')) {
+        return Response.json({
+          linksByPlatform: {
+            spotify: { url: 'https://open.spotify.com/track/krush123' },
+          },
+        });
+      }
+      if (url === 'https://musicfab.io/api/spotify') {
+        return Response.json({
+          data: { metadata: { download: 'https://cdn.musicfab.io/krush123.mp3' } },
+        });
+      }
+      if (url === 'https://cdn.musicfab.io/krush123.mp3') {
+        return new Response(validMp3, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const gd = await downloadViaGdStudio('krushVid123', '320');
+    expect(gd.audio).not.toBeNull();
+    expect(gd.audio!.ext).toBe('mp3');
+    expect(gd.audio!.quality).toBe('MP3 320k');
+
+    const od = await downloadViaOdesliBridge('krushVid123');
+    expect(od.audio).not.toBeNull();
+    expect(od.audio!.ext).toBe('mp3');
+    expect(od.audio!.mimeType).toBe('audio/mpeg');
+  });
+
+  it('aborts hanging converters cleanly when wave timeout hits or a faster backend wins', async () => {
+    let hungAborted = false;
+    const start = Date.now();
+    const timedOut = await raceAbortableWave(
+      [
+        {
+          name: 'hung',
+          run: (signal) =>
+            new Promise((resolve) => {
+              signal.addEventListener('abort', () => {
+                hungAborted = true;
+                resolve({ audio: null, reason: 'aborted' });
+              });
+            }),
+        },
+      ],
+      80
+    );
+    expect(timedOut).toBeNull();
+    expect(hungAborted).toBe(true);
+    expect(Date.now() - start).toBeLessThan(500);
+
+    let loserAborted = false;
+    const validMp3 = new Uint8Array(12_000);
+    validMp3.set([0x49, 0x44, 0x33], 0);
+    const won = await raceAbortableWave(
+      [
+        {
+          name: 'slow',
+          run: (signal) =>
+            new Promise((resolve) => {
+              signal.addEventListener('abort', () => {
+                loserAborted = true;
+                resolve({ audio: null });
+              });
+            }),
+        },
+        {
+          name: 'fast',
+          run: async () => ({
+            audio: {
+              data: validMp3,
+              mimeType: 'audio/mpeg',
+              ext: 'mp3',
+              quality: 'MP3 320k',
+              size: validMp3.byteLength,
+            },
+          }),
+        },
+      ],
+      1000
+    );
+    expect(won).not.toBeNull();
+    expect(won!.ext).toBe('mp3');
+    expect(loserAborted).toBe(true);
   });
 });

@@ -98,7 +98,7 @@ npm run deploy
 ```bash
 npm install
 npm run typecheck   # строгая проверка TypeScript
-npm test            # 30 юнит- и SQLite-интеграционных тестов
+npm test            # 33 юнит- и SQLite-интеграционных тестов
 npm run deploy:dry  # проверка бандла Cloudflare Worker
 ```
 

@@ -325,50 +325,64 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       text: formatSearchingStatus(`${results[0].artist} — ${results[0].title}`, ctx.settings, 'download'),
     });
 
-    // Resilient cross-provider MP3 download waterfall across top 6 diverse candidates
+    // Resilient cross-provider MP3 download waterfall (strict 21s budget well under CF's 30s waitUntil limit)
+    const deadline = Date.now() + 21_000;
     const candidates = selectDiverseCandidates(results, 6);
     const triedKeys = new Set<string>();
+    let ytFailedCount = 0;
+
     for (let i = 0; i < candidates.length; i++) {
-      triedKeys.add(candidates[i].cacheKey);
+      if (Date.now() > deadline) break;
+      const cand = candidates[i];
+      // Don't burn another 14s on a second YouTube track if YouTube already failed and time is tight
+      if (cand.provider === 'youtube' && ytFailedCount >= 1 && Date.now() > deadline - 8_000) {
+        continue;
+      }
+      triedKeys.add(cand.cacheKey);
       try {
-        const sent = await downloadAndSendCandidate(ctx, candidates[i], query, sessionId);
+        const sent = await downloadAndSendCandidate(ctx, cand, query, sessionId);
         if (sent) {
           if (shouldAutoDeleteStatus(ctx)) {
             await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
           }
           return;
         }
+        if (cand.provider === 'youtube') ytFailedCount++;
       } catch (err) {
+        if (cand.provider === 'youtube') ytFailedCount++;
         await ctx.repo.logError(
           'instant_drop',
-          `Attempt ${i + 1} failed (${candidates[i].provider})`,
+          `Attempt ${i + 1} failed (${cand.provider})`,
           err instanceof Error ? err.message : String(err)
         );
       }
     }
 
-    // Relentless rescue search: query alternate MP3 databases with simplified primary artist + title
-    const rescueCandidates = await rescueSearchForCandidate(
-      results[0],
-      ctx.settings.enabledProviders,
-      musicCtx,
-      triedKeys
-    );
-    for (const rescue of rescueCandidates.slice(0, 3)) {
-      try {
-        const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId);
-        if (sent) {
-          if (shouldAutoDeleteStatus(ctx)) {
-            await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+    // Relentless rescue search if we still have time left in Worker budget
+    if (Date.now() < deadline - 2_500) {
+      const rescueCandidates = await rescueSearchForCandidate(
+        results[0],
+        ctx.settings.enabledProviders,
+        musicCtx,
+        triedKeys
+      );
+      for (const rescue of rescueCandidates.slice(0, 3)) {
+        if (Date.now() > deadline) break;
+        try {
+          const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId);
+          if (sent) {
+            if (shouldAutoDeleteStatus(ctx)) {
+              await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+            }
+            return;
           }
-          return;
+        } catch (err) {
+          await ctx.repo.logError(
+            'instant_drop_rescue',
+            `Rescue attempt failed (${rescue.provider})`,
+            err instanceof Error ? err.message : String(err)
+          );
         }
-      } catch (err) {
-        await ctx.repo.logError(
-          'instant_drop_rescue',
-          `Rescue attempt failed (${rescue.provider})`,
-          err instanceof Error ? err.message : String(err)
-        );
       }
     }
 
@@ -462,7 +476,7 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
 
 /**
  * Delivers a specific candidate chosen from a search session picker.
- * Tries primary candidate -> same-song mirrors -> cross-provider rescue MP3 search.
+ * Tries primary candidate -> same-song mirrors -> cross-provider rescue MP3 search under a 21s budget.
  */
 export async function deliverSessionTrack(
   ctx: DeliveryContext,
@@ -482,10 +496,13 @@ export async function deliverSessionTrack(
     ...(ctx.messageThreadId ? { message_thread_id: ctx.messageThreadId } : {}),
   });
 
+  const deadline = Date.now() + 21_000;
+
   try {
     const attempts = [candidate, ...(candidate.meta?.mirrors ?? [])];
     const triedKeys = new Set<string>();
     for (const attempt of attempts) {
+      if (Date.now() > deadline) break;
       triedKeys.add(attempt.cacheKey);
       const ok = await downloadAndSendCandidate(ctx, attempt, session.query, sessionId);
       if (ok) {
@@ -496,21 +513,24 @@ export async function deliverSessionTrack(
       }
     }
 
-    // Primary + mirrors failed -> relentlessly search alternate MP3 providers for this exact track
-    const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
-    const rescueCandidates = await rescueSearchForCandidate(
-      candidate,
-      ctx.settings.enabledProviders,
-      musicCtx,
-      triedKeys
-    );
-    for (const rescue of rescueCandidates.slice(0, 3)) {
-      const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId);
-      if (ok) {
-        if (shouldAutoDeleteStatus(ctx)) {
-          await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+    // Primary + mirrors failed -> relentlessly search alternate MP3 providers within remaining budget
+    if (Date.now() < deadline - 2_500) {
+      const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
+      const rescueCandidates = await rescueSearchForCandidate(
+        candidate,
+        ctx.settings.enabledProviders,
+        musicCtx,
+        triedKeys
+      );
+      for (const rescue of rescueCandidates.slice(0, 3)) {
+        if (Date.now() > deadline) break;
+        const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId);
+        if (ok) {
+          if (shouldAutoDeleteStatus(ctx)) {
+            await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+          }
+          return true;
         }
-        return true;
       }
     }
 

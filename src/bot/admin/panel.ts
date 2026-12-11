@@ -9,6 +9,7 @@ import type { Repository } from '../../db/repository';
 import { setBotSetting } from '../../db/settings';
 import { checkProvidersHealth } from '../../music/engine';
 import { getSoundCloudClientId } from '../../music/providers/soundcloud';
+import { diagnoseMp3Backends } from '../../music/providers/youtube';
 import type { TelegramApi } from '../../telegram/api';
 import {
   escapeHtml,
@@ -366,12 +367,21 @@ async function renderSourcesScreen(
         ...providerRows,
         [
           makeBtn({
-            text: 'Тест всех источников',
+            text: 'Тест поиска',
             emoji: 'LIGHTNING',
             premiumEnabled: p,
             style: 'primary',
             callback_data: 'adm:src:health',
           }),
+          makeBtn({
+            text: 'Тест MP3 загрузки',
+            emoji: 'DOWNLOAD_MUSIC',
+            premiumEnabled: p,
+            style: 'primary',
+            callback_data: 'adm:src:dl_test',
+          }),
+        ],
+        [
           makeBtn({
             text: 'Включить все',
             emoji: 'CHECK_ALL',
@@ -379,22 +389,20 @@ async function renderSourcesScreen(
             style: 'success',
             callback_data: 'adm:src:enable_all',
           }),
-        ],
-        [
           makeBtn({
             text: 'Обновить SC ID',
             emoji: 'REPEAT',
             premiumEnabled: p,
             callback_data: 'adm:src:sc_refresh',
           }),
+        ],
+        [
           makeBtn({
             text: 'Задать Custom API',
             emoji: 'LINK',
             premiumEnabled: p,
             callback_data: 'adm:src:custom_url',
           }),
-        ],
-        [
           makeBtn({
             text: 'Очистить кэш',
             emoji: 'TRASH',
@@ -1161,11 +1169,38 @@ export async function handleAdminCallback(params: {
     await api.editMessageText({
       chat_id: chatId,
       message_id: msgId,
-      text: `${em('LIGHTNING', p)} <b>Тест источников</b> (запрос: <code>Kordhell Murder In My Mind</code>)\n\n<blockquote>${lines}</blockquote>`,
+      text: `${em('LIGHTNING', p)} <b>Тест поиска</b> (запрос: <code>Kordhell Murder In My Mind</code>)\n\n<blockquote>${lines}</blockquote>`,
       reply_markup: {
         inline_keyboard: [
           [
             makeBtn({ text: 'Повторить', emoji: 'REPEAT', premiumEnabled: p, callback_data: 'adm:src:health' }),
+            makeBtn({ text: 'Назад', emoji: 'BACK', premiumEnabled: p, callback_data: 'adm:src' }),
+          ],
+        ],
+      },
+    });
+    return true;
+  }
+
+  if (data === 'adm:src:dl_test') {
+    await api.answerCallbackQuery(cb.id, { text: 'Тестирую 10 MP3-серверов (до 9с)…' });
+    const musicCtx = buildMusicContext(repo, settings, 'auto');
+    const results = await diagnoseMp3Backends('ykF-c68qTaI', musicCtx);
+    const lines = results
+      .map((r) => {
+        const icon = r.ok ? em('CHECK', p) : em('CROSS', p);
+        return `${icon} <b>${escapeHtml(r.name)}:</b> ${escapeHtml(r.detail)} · <code>${r.latencyMs}ms</code>`;
+      })
+      .join('\n');
+
+    await api.editMessageText({
+      chat_id: chatId,
+      message_id: msgId,
+      text: `${em('DOWNLOAD_MUSIC', p)} <b>Тест MP3-загрузчиков с Cloudflare</b> (<code>OXBRIDGE — LOQO</code>)\n\n<blockquote>${lines}</blockquote>`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            makeBtn({ text: 'Повторить', emoji: 'REPEAT', premiumEnabled: p, callback_data: 'adm:src:dl_test' }),
             makeBtn({ text: 'Назад', emoji: 'BACK', premiumEnabled: p, callback_data: 'adm:src' }),
           ],
         ],
