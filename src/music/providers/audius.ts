@@ -2,6 +2,7 @@ import { MAX_AUDIO_BYTES } from '../../config';
 import {
   BROWSER_USER_AGENT,
   fetchWithTimeout,
+  isValidAudioBytes,
   splitArtistAndTitle,
   type DownloadedAudio,
   type TrackCandidate,
@@ -125,6 +126,7 @@ export async function downloadAudiusTrack(
 
       const data = new Uint8Array(await res.arrayBuffer());
       if (data.byteLength < 10_000 || data.byteLength > MAX_AUDIO_BYTES) continue;
+      if (!isValidAudioBytes(data)) continue;
 
       return {
         data,

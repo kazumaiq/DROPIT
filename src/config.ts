@@ -7,18 +7,28 @@ export const DEFAULT_CHANNEL_TITLE = 'KAZUMAIQ';
 export const DEFAULT_BOT_NAME = 'DROPIT';
 
 export const ALL_PROVIDERS: ProviderId[] = [
+  'youtube',
+  'skysound',
+  'muzofond',
+  'mp3xa',
+  'muzmo',
   'soundcloud',
-  'hitmotop',
   'jiosaavn',
   'audius',
+  'hitmotop',
   'custom',
 ];
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
+  youtube: 'YouTube Music',
+  skysound: 'SkySound7',
+  muzofond: 'Muzofond',
+  mp3xa: 'MP3XA',
+  muzmo: 'Muzmo',
   soundcloud: 'SoundCloud',
-  hitmotop: 'Hitmotop',
   jiosaavn: 'JioSaavn HD',
   audius: 'Audius',
+  hitmotop: 'Hitmotop',
   custom: 'Custom API',
 };
 
@@ -41,7 +51,16 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = {
     'Бот временно на техническом обслуживании. Мы скоро вернёмся с обновлениями!',
   rateLimitSeconds: 2,
   footerText: '<a href="https://t.me/kazumaiqq">@kazumaiqq</a>',
-  enabledProviders: ['soundcloud', 'hitmotop', 'jiosaavn', 'audius'],
+  enabledProviders: [
+    'youtube',
+    'skysound',
+    'muzofond',
+    'mp3xa',
+    'muzmo',
+    'soundcloud',
+    'jiosaavn',
+    'audius',
+  ],
   customAudioApiUrl: '',
   autoDeleteSearching: true,
   maxResultsPerPage: 8,

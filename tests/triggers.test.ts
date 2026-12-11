@@ -68,7 +68,7 @@ describe('parseTrackTrigger', () => {
     ).toEqual({ kind: 'track', query: 'Kordhell' });
   });
 
-  it('treats plain text in DM as a direct track search and detects SoundCloud links', () => {
+  it('treats plain text in DM as a direct track search and detects SoundCloud & YouTube links', () => {
     expect(parseTrackTrigger('Kordhell Murder In My Mind', { isPrivate: true })).toEqual({
       kind: 'track',
       query: 'Kordhell Murder In My Mind',
@@ -81,6 +81,24 @@ describe('parseTrackTrigger', () => {
     ).toEqual({
       kind: 'url',
       query: 'https://soundcloud.com/kordhell/murder-in-my-mind',
+    });
+
+    expect(
+      parseTrackTrigger('https://music.youtube.com/watch?v=kzmYou12345', {
+        isPrivate: false,
+      })
+    ).toEqual({
+      kind: 'url',
+      query: 'https://music.youtube.com/watch?v=kzmYou12345',
+    });
+
+    expect(
+      parseTrackTrigger('https://youtu.be/kzmYou12345', {
+        isPrivate: false,
+      })
+    ).toEqual({
+      kind: 'url',
+      query: 'https://youtu.be/kzmYou12345',
     });
   });
 });

@@ -1,15 +1,30 @@
 import { MAX_THUMB_BYTES } from '../config';
 import { normalizeQuery } from '../db/repository';
 import type { ProviderId } from '../types';
+import {
+  cleanSearchQuery,
+  lookupCanonicalMetadata,
+  type CanonicalTrackMeta,
+} from './metadata';
 import { downloadAudiusTrack, searchAudius } from './providers/audius';
 import { downloadCustomTrack, searchCustomApi } from './providers/custom';
 import { downloadHitmotopTrack, searchHitmotop } from './providers/hitmotop';
 import { downloadJioSaavnTrack, searchJioSaavn } from './providers/jiosaavn';
+import { downloadMp3xaTrack, searchMp3xa } from './providers/mp3xa';
+import { downloadMuzmoTrack, searchMuzmo } from './providers/muzmo';
+import { downloadMuzofondTrack, searchMuzofond } from './providers/muzofond';
+import { downloadDirectMp3, searchSkySound } from './providers/skysound';
 import {
   downloadSoundCloudTrack,
   resolveSoundCloudUrl,
   searchSoundCloud,
 } from './providers/soundcloud';
+import {
+  downloadYouTubeTrack,
+  extractYouTubeVideoId,
+  resolveYouTubeUrl,
+  searchYouTube,
+} from './providers/youtube';
 import {
   BROWSER_USER_AGENT,
   fetchWithTimeout,
@@ -20,7 +35,7 @@ import {
 } from './types';
 
 const VERSION_TAG_RE =
-  /\b(slowed|sped\s*up|speed\s*up|nightcore|remix|reverb|instrumental|bass\s*boosted|8d|live|acoustic|cover|karaoke)\b/gi;
+  /\b(slowed|sped\s*up|speed\s*up|nightcore|remix|reverb|instrumental|инструментал|минус|минусовка|караоке|karaoke|bass\s*boost(?:ed)?|8d|live|acoustic|cover|кавер|tribute|пародия|extended\s*mix|club\s*mix)\b/gi;
 
 function extractVersionTags(text: string): string {
   const tags = text.toLowerCase().match(VERSION_TAG_RE);
@@ -29,12 +44,14 @@ function extractVersionTags(text: string): string {
 }
 
 /**
- * Scores a track candidate against the user's query so exact full tracks beat covers, snippets, and mismatches.
+ * Scores a track candidate against the user's query and optional Deezer/iTunes canonical metadata.
+ * Ensures exact studio releases beat covers, snippets, karaoke, and random artist-only matches.
  */
 export function scoreTrackCandidate(
   track: TrackCandidate,
   query: string,
-  providerPriority: ProviderId[]
+  providerPriority: ProviderId[],
+  canonical?: CanonicalTrackMeta | null
 ): number {
   const normQ = normalizeQuery(query);
   const queryTokens = normQ.split(' ').filter((t) => t.length >= 2);
@@ -45,70 +62,158 @@ export function scoreTrackCandidate(
   let score = 0;
 
   // Exact or substring match bonuses
-  if (combined === normQ) score += 80;
+  if (combined === normQ) score += 85;
   else if (combined.includes(normQ) || normQ.includes(combined)) score += 45;
   else if (titleNorm === normQ) score += 50;
 
-  // Token overlap ratio
+  // Token overlap ratio (critical for reversed queries like "You - kazumaiq" vs "kazumaiq - You")
   if (queryTokens.length > 0) {
     let matched = 0;
     for (const token of queryTokens) {
       if (combined.includes(token)) matched++;
     }
     const ratio = matched / queryTokens.length;
-    score += ratio * 60;
-    if (matched === queryTokens.length) score += 20;
+    score += ratio * 75;
+    if (matched === queryTokens.length) score += 30;
+    else if (queryTokens.length >= 2 && matched < queryTokens.length) {
+      // Penalize partial matches when user gave both artist and title
+      score -= (queryTokens.length - matched) * 28;
+    }
   }
 
-  // Slight boost if artist field matches one of the query tokens
+  // Boost if artist field matches one of the query tokens
   if (queryTokens.some((t) => artistNorm.includes(t))) {
-    score += 10;
+    score += 12;
   }
 
-  // Version alignment: if user didn't ask for slowed/sped-up/remix/cover, prefer original
+  // Canonical Deezer/iTunes studio metadata boost
+  if (canonical) {
+    const canonArtist = normalizeQuery(canonical.artist);
+    const canonTitle = normalizeQuery(canonical.title);
+    const matchesCanonArtist = canonArtist && combined.includes(canonArtist);
+    const matchesCanonTitle = canonTitle && combined.includes(canonTitle);
+    if (matchesCanonArtist && matchesCanonTitle) {
+      score += 35;
+      if (canonical.duration > 0 && track.duration > 0) {
+        const diff = Math.abs(track.duration - canonical.duration);
+        if (diff <= 6) score += 18;
+        else if (diff > 30) score -= 12;
+      }
+    }
+  }
+
+  // Version alignment: if user didn't ask for slowed/sped-up/remix/cover/karaoke, penalize variants
   const qTags = extractVersionTags(query);
   const tTags = extractVersionTags(`${track.title} ${track.artist}`);
   if (qTags && tTags.includes(qTags)) {
-    score += 18;
+    score += 22;
   } else if (!qTags && tTags) {
-    score -= 14;
+    score -= 22;
   }
 
   // Full duration vs 30s preview/snippet
   if (track.isPreview) {
-    score -= 70;
+    score -= 80;
   }
   if (track.duration > 0) {
     if (track.duration < 35) score -= 50;
-    else if (track.duration >= 55 && track.duration <= 600) score += 15;
-    else if (track.duration > 900) score -= 20; // Long DJ mixes/podcasts
+    else if (track.duration >= 50 && track.duration <= 600) score += 15;
+    else if (track.duration > 900) score -= 25;
   }
 
   // Provider priority tie-breaker
   const idx = providerPriority.indexOf(track.provider);
   if (idx >= 0) {
-    score += Math.max(0, 12 - idx * 3);
+    score += Math.max(0, 14 - idx * 1.5);
   }
 
   return score;
 }
 
 /**
- * Deduplicates near-identical tracks across providers while keeping distinct versions (e.g. Slowed vs Original).
+ * Deduplicates near-identical tracks while preserving up to 3 cross-provider mirrors
+ * of the exact same song in `meta.mirrors` for seamless failover if one host fails.
  */
 export function deduplicateTracks(tracks: TrackCandidate[]): TrackCandidate[] {
-  const seen = new Set<string>();
+  const bySignature = new Map<string, TrackCandidate>();
   const out: TrackCandidate[] = [];
 
   for (const t of tracks) {
     const versionKey = extractVersionTags(t.title);
     const sig = `${normalizeQuery(t.artist)}::${normalizeQuery(t.title)}::${versionKey}`;
-    if (seen.has(sig)) continue;
-    seen.add(sig);
-    out.push(t);
+    const existing = bySignature.get(sig);
+    if (existing) {
+      const mirrors = existing.meta?.mirrors ?? [];
+      if (
+        t.provider !== existing.provider &&
+        mirrors.length < 3 &&
+        !mirrors.some((m) => m.provider === t.provider)
+      ) {
+        const cleanMirror: TrackCandidate = {
+          ...t,
+          meta: t.meta ? { ...t.meta, mirrors: undefined } : undefined,
+        };
+        existing.meta = {
+          ...existing.meta,
+          mirrors: [...mirrors, cleanMirror],
+        };
+      }
+      continue;
+    }
+
+    const cloned: TrackCandidate = {
+      ...t,
+      meta: t.meta ? { ...t.meta } : undefined,
+    };
+    bySignature.set(sig, cloned);
+    out.push(cloned);
   }
 
   return out;
+}
+
+/**
+ * Selects up to `maxCount` download candidates favoring cross-provider mirrors of the
+ * top match first, then diverse providers from the remaining results.
+ */
+export function selectDiverseCandidates(
+  tracks: TrackCandidate[],
+  maxCount = 5
+): TrackCandidate[] {
+  if (tracks.length === 0) return [];
+
+  const picked: TrackCandidate[] = [tracks[0]];
+  const seenKeys = new Set<string>([tracks[0].cacheKey]);
+  const usedProviders = new Set<ProviderId>([tracks[0].provider]);
+
+  // 1. Prioritize exact same-song mirrors from alternate providers first
+  for (const mirror of tracks[0].meta?.mirrors ?? []) {
+    if (picked.length >= maxCount) break;
+    if (!seenKeys.has(mirror.cacheKey)) {
+      picked.push(mirror);
+      seenKeys.add(mirror.cacheKey);
+      usedProviders.add(mirror.provider);
+    }
+  }
+
+  // 2. Pick highest-ranked tracks from remaining distinct providers
+  for (let i = 1; i < tracks.length && picked.length < maxCount; i++) {
+    if (!usedProviders.has(tracks[i].provider) && !seenKeys.has(tracks[i].cacheKey)) {
+      picked.push(tracks[i]);
+      seenKeys.add(tracks[i].cacheKey);
+      usedProviders.add(tracks[i].provider);
+    }
+  }
+
+  // 3. Fill remaining slots with top overall tracks
+  for (let i = 1; i < tracks.length && picked.length < maxCount; i++) {
+    if (!seenKeys.has(tracks[i].cacheKey)) {
+      picked.push(tracks[i]);
+      seenKeys.add(tracks[i].cacheKey);
+    }
+  }
+
+  return picked;
 }
 
 async function searchSingleProvider(
@@ -118,30 +223,71 @@ async function searchSingleProvider(
   limit = 10
 ): Promise<TrackCandidate[]> {
   switch (provider) {
+    case 'youtube':
+      return searchYouTube(query, limit);
+    case 'skysound':
+      return searchSkySound(query, limit);
+    case 'muzofond':
+      return searchMuzofond(query, limit);
+    case 'mp3xa':
+      return searchMp3xa(query, limit);
+    case 'muzmo':
+      return searchMuzmo(query, limit);
     case 'soundcloud':
       return searchSoundCloud(query, ctx, limit);
-    case 'hitmotop':
-      return searchHitmotop(query, limit);
     case 'jiosaavn':
       return searchJioSaavn(query, ctx.quality, limit);
     case 'audius':
       return searchAudius(query, limit);
+    case 'hitmotop':
+      return searchHitmotop(query, limit);
     case 'custom':
       return ctx.customApiUrl ? searchCustomApi(query, ctx.customApiUrl, limit) : [];
   }
 }
 
+function enrichTrackWithMetadata(
+  track: TrackCandidate,
+  metaItems: CanonicalTrackMeta[]
+): TrackCandidate {
+  if (track.coverUrl && track.duration > 0) return track;
+  const comb = normalizeQuery(`${track.artist} ${track.title}`);
+
+  for (const m of metaItems) {
+    const mArtist = normalizeQuery(m.artist);
+    const mTitle = normalizeQuery(m.title);
+    if (mArtist && mTitle && comb.includes(mArtist) && comb.includes(mTitle)) {
+      return {
+        ...track,
+        coverUrl: track.coverUrl ?? m.coverUrl,
+        duration: track.duration > 0 ? track.duration : m.duration,
+      };
+    }
+  }
+  return track;
+}
+
 /**
- * Searches all enabled providers in parallel, merges, scores, and deduplicates results.
+ * Searches all enabled providers in parallel alongside Deezer/iTunes canonical metadata.
+ * Cleans punctuation separators (`Artist - Track` -> `Artist Track`) and automatically
+ * retries with canonical Artist + Title if a reversed or slightly misspelled query returned empty.
  */
 export async function searchAllProviders(
   query: string,
   enabledProviders: ProviderId[],
   ctx: MusicSearchContext
 ): Promise<TrackCandidate[]> {
+  const trimmed = query.trim();
+
   // Direct SoundCloud URL handling
-  if (/^https?:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\//i.test(query.trim())) {
-    const resolved = await resolveSoundCloudUrl(query.trim(), ctx);
+  if (/^https?:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\//i.test(trimmed)) {
+    const resolved = await resolveSoundCloudUrl(trimmed, ctx);
+    return resolved ? [resolved] : [];
+  }
+
+  // Direct YouTube / YouTube Music URL handling
+  if (extractYouTubeVideoId(trimmed)) {
+    const resolved = await resolveYouTubeUrl(trimmed);
     return resolved ? [resolved] : [];
   }
 
@@ -150,23 +296,77 @@ export async function searchAllProviders(
   );
   if (activeProviders.length === 0) return [];
 
-  const settled = await Promise.allSettled(
-    activeProviders.map((provider) => searchSingleProvider(provider, query, ctx, 10))
+  const cleanedQuery = cleanSearchQuery(trimmed) || trimmed;
+
+  const runBatch = async (q: string): Promise<TrackCandidate[]> => {
+    const settled = await Promise.allSettled(
+      activeProviders.map((provider) => searchSingleProvider(provider, q, ctx, 10))
+    );
+    const out: TrackCandidate[] = [];
+    for (const r of settled) {
+      if (r.status === 'fulfilled' && r.value.length > 0) {
+        out.push(...r.value);
+      }
+    }
+    return out;
+  };
+
+  // Run audio providers AND official Deezer/iTunes metadata lookup in parallel
+  const [rawCombined, meta] = await Promise.all([
+    runBatch(cleanedQuery),
+    lookupCanonicalMetadata(cleanedQuery),
+  ]);
+
+  let combined = rawCombined;
+
+  const hasStrongHit = combined.some(
+    (t) => scoreTrackCandidate(t, cleanedQuery, activeProviders, meta.best) >= 95
   );
 
-  const combined: TrackCandidate[] = [];
-  for (const result of settled) {
-    if (result.status === 'fulfilled' && result.value.length > 0) {
-      combined.push(...result.value);
+  // If raw query found nothing (or only weak non-matching hits):
+  // 1) Retry with Deezer/iTunes canonical `Artist Title` if available
+  // 2) Otherwise if user typed `Title - Artist`, retry reversed `Artist Title`
+  if (!hasStrongHit || combined.length === 0) {
+    let retryQuery: string | null = null;
+    const origNorm = normalizeQuery(cleanedQuery);
+
+    if (meta.best) {
+      const canonQuery = cleanSearchQuery(`${meta.best.artist} ${meta.best.title}`);
+      if (canonQuery && normalizeQuery(canonQuery) !== origNorm) {
+        retryQuery = canonQuery;
+      }
+    }
+
+    if (!retryQuery) {
+      const dashParts = trimmed.match(/^(.{2,60}?)\s+[-–—]\s+(.{2,60})$/);
+      if (dashParts) {
+        const reversed = cleanSearchQuery(`${dashParts[2]} ${dashParts[1]}`);
+        if (reversed && normalizeQuery(reversed) !== origNorm) {
+          retryQuery = reversed;
+        }
+      }
+    }
+
+    if (retryQuery) {
+      const retryHits = await runBatch(retryQuery);
+      if (retryHits.length > 0) {
+        combined = [...combined, ...retryHits];
+      }
     }
   }
 
   if (combined.length === 0) return [];
 
-  const ranked = combined
+  // Enrich MP3 results with crisp official album covers & durations
+  const enriched =
+    meta.items.length > 0
+      ? combined.map((t) => enrichTrackWithMetadata(t, meta.items))
+      : combined;
+
+  const ranked = enriched
     .map((track) => ({
       track,
-      score: scoreTrackCandidate(track, query, activeProviders),
+      score: scoreTrackCandidate(track, cleanedQuery, activeProviders, meta.best),
     }))
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.track);
@@ -215,14 +415,24 @@ export async function downloadTrack(
 ): Promise<DownloadedAudio | null> {
   const audioPromise = (async (): Promise<DownloadedAudio | null> => {
     switch (track.provider) {
+      case 'youtube':
+        return downloadYouTubeTrack(track, ctx.quality);
+      case 'skysound':
+        return downloadDirectMp3(track, 'https://skysound7.net/');
+      case 'muzofond':
+        return downloadMuzofondTrack(track);
+      case 'mp3xa':
+        return downloadMp3xaTrack(track);
+      case 'muzmo':
+        return downloadMuzmoTrack(track);
       case 'soundcloud':
         return downloadSoundCloudTrack(track, ctx);
-      case 'hitmotop':
-        return downloadHitmotopTrack(track);
       case 'jiosaavn':
         return downloadJioSaavnTrack(track, ctx.quality);
       case 'audius':
         return downloadAudiusTrack(track);
+      case 'hitmotop':
+        return downloadHitmotopTrack(track);
       case 'custom':
         return downloadCustomTrack(track);
     }

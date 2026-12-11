@@ -30,6 +30,8 @@ export interface TrackCandidate {
     scDownloadable?: boolean;
     saavnUrls?: Array<{ quality: string; url: string }>;
     referer?: string;
+    /** Cross-provider backups of the exact same track preserved across deduplication */
+    mirrors?: TrackCandidate[];
   };
 }
 
@@ -123,3 +125,49 @@ export function concatUint8Arrays(chunks: Uint8Array[]): Uint8Array {
   }
   return result;
 }
+
+/**
+ * Validates actual audio magic bytes so HTML error pages / fake "fail" responses are rejected.
+ * Recognizes MP3 (ID3 / MPEG frame sync), M4A/MP4 (ftyp), OGG (OggS), FLAC (fLaC), WAV (RIFF).
+ */
+export function isValidAudioBytes(b: Uint8Array): boolean {
+  if (b.byteLength < 12) return false;
+  // ID3 tag (MP3)
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true;
+  // Raw MPEG audio frame sync (MP3 / ADTS AAC): 11 set bits (0xFF 0xE0)
+  if (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) return true;
+  // MP4 / M4A container (`....ftyp`)
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return true;
+  // OggS
+  if (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) return true;
+  // fLaC
+  if (b[0] === 0x66 && b[1] === 0x4c && b[2] === 0x61 && b[3] === 0x43) return true;
+  // RIFF (WAV)
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) return true;
+  // Some MP3s have leading zero padding before ID3 or sync frame
+  const scanLimit = Math.min(b.byteLength - 4, 256);
+  for (let i = 1; i < scanLimit; i++) {
+    if (b[i] === 0x49 && b[i + 1] === 0x44 && b[i + 2] === 0x33) return true;
+    if (b[i] === 0xff && (b[i + 1] & 0xe0) === 0xe0 && b[i + 1] !== 0xff) return true;
+  }
+  return false;
+}
+
+export function stripHtmlTags(raw: string): string {
+  return decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Deterministic 32-bit FNV-1a base36 hash for compact Telegram-safe cache keys.
+ */
+export function shortHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+

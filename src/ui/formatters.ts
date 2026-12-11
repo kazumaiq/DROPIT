@@ -50,7 +50,7 @@ export function formatWelcomeDm(
     ``,
     `<blockquote>${em('MUSIC', p)} <b>В группе:</b> напиши <code>track Kordhell</code> или <code>трек название</code>`,
     `${em('SEARCH', p)} <b>Выбор версии:</b> <code>поиск название</code> или <code>/search</code>`,
-    `${em('LIGHTNING', p)} <b>В личке:</b> просто отправь название трека или ссылку SoundCloud`,
+    `${em('LIGHTNING', p)} <b>В личке:</b> просто отправь название трека или ссылку YouTube / SoundCloud`,
     `${em('SHIELD_CHECK', p)} <b>Чистый чат:</b> никаких рекламных постов и спама</blockquote>`,
   ];
 
@@ -104,7 +104,7 @@ export function formatHelpMessage(
     ``,
     `<blockquote>${em('SPARKLES', p)} <b>Фишки</b>`,
     `• <b>Инлайн-режим:</b> введи <code>${inlineHint}</code> в любом чате`,
-    `• <b>Ссылки:</b> отправь ссылку на трек SoundCloud`,
+    `• <b>Ссылки:</b> отправь ссылку на трек YouTube / YouTube Music / SoundCloud`,
     `• <b>Текст песен:</b> кнопка «Текст» прямо под каждым треком`,
     `• <b>Молниеносный кэш:</b> популярные треки прилетают за 0.2 сек</blockquote>`,
   ].join('\n');

@@ -1,4 +1,10 @@
-import { ALL_PROVIDERS, getBotName, OWNER_ADMIN_ID, PROVIDER_LABELS } from '../../config';
+import {
+  ALL_PROVIDERS,
+  DEFAULT_BOT_SETTINGS,
+  getBotName,
+  OWNER_ADMIN_ID,
+  PROVIDER_LABELS,
+} from '../../config';
 import type { Repository } from '../../db/repository';
 import { setBotSetting } from '../../db/settings';
 import { checkProvidersHealth } from '../../music/engine';
@@ -337,34 +343,27 @@ async function renderSourcesScreen(
     `${em('LINK', p)} <b>SoundCloud client_id:</b> ${scCid ? `<code>${scCid.slice(0, 8)}…</code>` : 'автопоиск при запросе'}</blockquote>`,
   ].join('\n');
 
-  const toggleRow1: InlineKeyboardButton[] = ALL_PROVIDERS.slice(0, 3).map((id) => {
-    const active = settings.enabledProviders.includes(id);
-    return makeBtn({
-      text: PROVIDER_LABELS[id],
-      emoji: active ? 'CHECK' : 'CROSS',
-      premiumEnabled: p,
-      style: active ? 'success' : undefined,
-      callback_data: `adm:src:tog:${id}`,
-    });
-  });
-
-  const toggleRow2: InlineKeyboardButton[] = ALL_PROVIDERS.slice(3).map((id) => {
-    const active = settings.enabledProviders.includes(id);
-    return makeBtn({
-      text: PROVIDER_LABELS[id],
-      emoji: active ? 'CHECK' : 'CROSS',
-      premiumEnabled: p,
-      style: active ? 'success' : undefined,
-      callback_data: `adm:src:tog:${id}`,
-    });
-  });
+  const providerRows: InlineKeyboardButton[][] = [];
+  for (let i = 0; i < ALL_PROVIDERS.length; i += 2) {
+    providerRows.push(
+      ALL_PROVIDERS.slice(i, i + 2).map((id) => {
+        const active = settings.enabledProviders.includes(id);
+        return makeBtn({
+          text: PROVIDER_LABELS[id],
+          emoji: active ? 'CHECK' : 'CROSS',
+          premiumEnabled: p,
+          style: active ? 'success' : undefined,
+          callback_data: `adm:src:tog:${id}`,
+        });
+      })
+    );
+  }
 
   return {
     text,
     reply_markup: {
       inline_keyboard: [
-        toggleRow1,
-        toggleRow2,
+        ...providerRows,
         [
           makeBtn({
             text: 'Тест всех источников',
@@ -374,19 +373,28 @@ async function renderSourcesScreen(
             callback_data: 'adm:src:health',
           }),
           makeBtn({
+            text: 'Включить все',
+            emoji: 'CHECK_ALL',
+            premiumEnabled: p,
+            style: 'success',
+            callback_data: 'adm:src:enable_all',
+          }),
+        ],
+        [
+          makeBtn({
             text: 'Обновить SC ID',
             emoji: 'REPEAT',
             premiumEnabled: p,
             callback_data: 'adm:src:sc_refresh',
           }),
-        ],
-        [
           makeBtn({
             text: 'Задать Custom API',
             emoji: 'LINK',
             premiumEnabled: p,
             callback_data: 'adm:src:custom_url',
           }),
+        ],
+        [
           makeBtn({
             text: 'Очистить кэш',
             emoji: 'TRASH',
@@ -1119,6 +1127,18 @@ export async function handleAdminCallback(params: {
     await setBotSetting(env.DB, 'enabledProviders', next);
     settings = { ...settings, enabledProviders: next };
     await api.answerCallbackQuery(cb.id, { text: `${PROVIDER_LABELS[prov]} обновлён` });
+    const screen = await renderSourcesScreen(repo, settings);
+    await api.editMessageText({ chat_id: chatId, message_id: msgId, ...screen });
+    return true;
+  }
+
+  if (data === 'adm:src:enable_all') {
+    const next = [...DEFAULT_BOT_SETTINGS.enabledProviders];
+    await setBotSetting(env.DB, 'enabledProviders', next);
+    settings = { ...settings, enabledProviders: next };
+    await api.answerCallbackQuery(cb.id, {
+      text: `Включены все ${next.length} бесплатных источников`,
+    });
     const screen = await renderSourcesScreen(repo, settings);
     await api.editMessageText({ chat_id: chatId, message_id: msgId, ...screen });
     return true;

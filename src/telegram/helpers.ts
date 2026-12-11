@@ -73,11 +73,12 @@ export interface ParsedTrackTrigger {
 
 const KEYWORD_TRACK_RE = /^(?:track|трек|т|music|музыка|drop|дроп|песня|song)(?:\s+|[:\-–—]\s*)(.+)$/is;
 const KEYWORD_SEARCH_RE = /^(?:search|поиск|find|найти)(?:\s+|[:\-–—]\s*)(.+)$/is;
-const SOUNDCLOUD_URL_RE = /^https?:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\/\S+$/i;
+const DIRECT_MUSIC_URL_RE =
+  /^https?:\/\/(?:(?:www|m|on)\.)?soundcloud\.com\/\S+$|^https?:\/\/(?:(?:www|m|music)\.)?youtube\.com\/(?:watch\?\S+|shorts\/\S+)|^https?:\/\/youtu\.be\/\S+$/i;
 
 /**
  * Extracts a music search or instant-drop request from a chat message.
- * In groups, only explicit triggers (`track ...`, `трек ...`, `/track ...`, `/search ...`, `@bot ...`, SoundCloud links) match.
+ * In groups, only explicit triggers (`track ...`, `трек ...`, `/track ...`, `/search ...`, `@bot ...`, YouTube/SoundCloud links) match.
  * In private chats (DM), any non-command plain text triggers an instant track search.
  */
 export function parseTrackTrigger(
@@ -91,8 +92,8 @@ export function parseTrackTrigger(
   const text = rawText.trim();
   if (!text) return null;
 
-  // Direct SoundCloud URL in DM or with prefix
-  if (SOUNDCLOUD_URL_RE.test(text)) {
+  // Direct SoundCloud or YouTube URL
+  if (DIRECT_MUSIC_URL_RE.test(text)) {
     return { kind: 'url', query: text };
   }
 
@@ -108,7 +109,7 @@ export function parseTrackTrigger(
     }
 
     if (['track', 't', 'play', 'music', 'drop'].includes(cmd) && arg) {
-      return { kind: SOUNDCLOUD_URL_RE.test(arg) ? 'url' : 'track', query: arg };
+      return { kind: DIRECT_MUSIC_URL_RE.test(arg) ? 'url' : 'track', query: arg };
     }
     if (['search', 'find', 's'].includes(cmd) && arg) {
       return { kind: 'search', query: arg };
@@ -122,7 +123,7 @@ export function parseTrackTrigger(
     if (text.toLowerCase().startsWith(mentionPrefix)) {
       const rest = text.slice(mentionPrefix.length).trim();
       if (rest) {
-        return { kind: SOUNDCLOUD_URL_RE.test(rest) ? 'url' : 'track', query: rest };
+        return { kind: DIRECT_MUSIC_URL_RE.test(rest) ? 'url' : 'track', query: rest };
       }
     }
   }
@@ -137,7 +138,7 @@ export function parseTrackTrigger(
     const trackMatch = text.match(KEYWORD_TRACK_RE);
     if (trackMatch && trackMatch[1].trim().length >= 2) {
       const q = trackMatch[1].trim();
-      return { kind: SOUNDCLOUD_URL_RE.test(q) ? 'url' : 'track', query: q };
+      return { kind: DIRECT_MUSIC_URL_RE.test(q) ? 'url' : 'track', query: q };
     }
   }
 

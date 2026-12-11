@@ -4,6 +4,7 @@ import {
   BROWSER_USER_AGENT,
   decodeHtmlEntities,
   fetchWithTimeout,
+  isValidAudioBytes,
   type DownloadedAudio,
   type TrackCandidate,
 } from '../types';
@@ -145,6 +146,7 @@ export async function downloadJioSaavnTrack(
 
       const data = new Uint8Array(await res.arrayBuffer());
       if (data.byteLength < 10_000 || data.byteLength > MAX_AUDIO_BYTES) continue;
+      if (!isValidAudioBytes(data)) continue;
 
       return {
         data,

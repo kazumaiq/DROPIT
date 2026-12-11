@@ -1,5 +1,9 @@
 import type { Repository } from '../db/repository';
-import { downloadTrack, searchAllProviders } from '../music/engine';
+import {
+  downloadTrack,
+  searchAllProviders,
+  selectDiverseCandidates,
+} from '../music/engine';
 import { fetchLyrics } from '../music/lyrics';
 import type { MusicSearchContext, TrackCandidate } from '../music/types';
 import type { TelegramApi } from '../telegram/api';
@@ -308,11 +312,11 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       text: formatSearchingStatus(`${results[0].artist} — ${results[0].title}`, ctx.settings, 'download'),
     });
 
-    // Resilient download waterfall across top 3 ranked candidates
-    const maxAttempts = Math.min(3, results.length);
-    for (let i = 0; i < maxAttempts; i++) {
+    // Resilient cross-provider download waterfall across top 5 diverse candidates
+    const candidates = selectDiverseCandidates(results, 5);
+    for (let i = 0; i < candidates.length; i++) {
       try {
-        const sent = await downloadAndSendCandidate(ctx, results[i], query, sessionId);
+        const sent = await downloadAndSendCandidate(ctx, candidates[i], query, sessionId);
         if (sent) {
           if (shouldAutoDeleteStatus(ctx)) {
             await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
@@ -322,7 +326,7 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       } catch (err) {
         await ctx.repo.logError(
           'instant_drop',
-          `Attempt ${i + 1} failed (${results[i].provider})`,
+          `Attempt ${i + 1} failed (${candidates[i].provider})`,
           err instanceof Error ? err.message : String(err)
         );
       }
@@ -438,12 +442,15 @@ export async function deliverSessionTrack(
   });
 
   try {
-    const ok = await downloadAndSendCandidate(ctx, candidate, session.query, sessionId);
-    if (ok) {
-      if (shouldAutoDeleteStatus(ctx)) {
-        await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+    const attempts = [candidate, ...(candidate.meta?.mirrors ?? [])];
+    for (const attempt of attempts) {
+      const ok = await downloadAndSendCandidate(ctx, attempt, session.query, sessionId);
+      if (ok) {
+        if (shouldAutoDeleteStatus(ctx)) {
+          await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+        }
+        return true;
       }
-      return true;
     }
     await ctx.api.editMessageText({
       chat_id: ctx.chatId,

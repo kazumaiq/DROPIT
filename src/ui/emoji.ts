@@ -62,6 +62,7 @@ export const EMOJI = {
 
   // Status, Gates & Security
   CHECK: { id: '5774022692642492953', fallback: '✅' },
+  CHECK_ALL: { id: '6041919344995209164', fallback: '✅' },
   VERIFY: { id: '5938252440926163756', fallback: '✅' },
   CROSS: { id: '5774077015388852135', fallback: '❌' },
   WARNING: { id: '6030563507299160824', fallback: '❗️' },

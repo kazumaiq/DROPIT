@@ -3,6 +3,7 @@ import {
   BROWSER_USER_AGENT,
   decodeHtmlEntities,
   fetchWithTimeout,
+  isValidAudioBytes,
   type DownloadedAudio,
   type TrackCandidate,
 } from '../types';
@@ -166,6 +167,7 @@ export async function downloadHitmotopTrack(
 
   const data = new Uint8Array(await res.arrayBuffer());
   if (data.byteLength < 10_000 || data.byteLength > MAX_AUDIO_BYTES) return null;
+  if (!isValidAudioBytes(data)) return null;
 
   return {
     data,

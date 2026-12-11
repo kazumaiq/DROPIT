@@ -3,6 +3,7 @@ import {
   BROWSER_USER_AGENT,
   concatUint8Arrays,
   fetchWithTimeout,
+  isValidAudioBytes,
   splitArtistAndTitle,
   type DownloadedAudio,
   type MusicSearchContext,
@@ -13,6 +14,10 @@ import {
 const SC_CLIENT_ID_KV_KEY = 'sc:client_id';
 const SC_CLIENT_ID_TTL_SEC = 60 * 60 * 12; // 12 hours
 const MAX_HLS_SEGMENTS = 36; // Safe margin inside CF Workers subrequest limit
+const SC_FALLBACK_CLIENT_IDS = [
+  '9jZvetLfDs6An08euQgJ0lYlHkKdGFzV',
+  'a3e059563d7fd3372b49b37f00a00bcf',
+];
 
 interface SoundCloudTrackRaw {
   id?: number;
@@ -37,55 +42,73 @@ interface SoundCloudTrackRaw {
   };
 }
 
-/**
- * Extracts a live anonymous SoundCloud web `client_id` from SoundCloud's JS asset bundles.
- */
-export async function discoverSoundCloudClientId(): Promise<string | null> {
-  const homeRes = await fetchWithTimeout(
-    'https://soundcloud.com/',
-    { headers: { 'user-agent': BROWSER_USER_AGENT } },
-    5000
-  );
-  if (!homeRes.ok) return null;
+async function scanHtmlForClientId(pageUrl: string): Promise<string | null> {
+  try {
+    const homeRes = await fetchWithTimeout(
+      pageUrl,
+      {
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'text/html,application/xhtml+xml',
+        },
+      },
+      4000
+    );
+    if (!homeRes.ok) return null;
 
-  const html = await homeRes.text();
-  const scriptUrls: string[] = [];
-  const scriptRe = /<script[^>]+src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/gi;
-  let match: RegExpExecArray | null;
-  while ((match = scriptRe.exec(html)) !== null) {
-    scriptUrls.push(match[1]);
-  }
+    const html = await homeRes.text();
 
-  // Fallback broader script matcher if CDN domain shifts
-  if (scriptUrls.length === 0) {
-    const anyRe = /<script[^>]+src="(https:\/\/[^"]*sndcdn\.com\/assets\/[^"]+\.js)"/gi;
-    while ((match = anyRe.exec(html)) !== null) {
+    // Sometimes mobile HTML embeds client_id directly
+    const inlineMatch =
+      html.match(/client_id\s*:\s*["']([0-9a-zA-Z]{32})["']/) ||
+      html.match(/client_id=([0-9a-zA-Z]{32})/);
+    if (inlineMatch?.[1]) return inlineMatch[1];
+
+    const scriptUrls: string[] = [];
+    const scriptRe = /<script[^>]+src="(https:\/\/[^"]*sndcdn\.com\/assets\/[^"]+\.js)"/gi;
+    let match: RegExpExecArray | null;
+    while ((match = scriptRe.exec(html)) !== null) {
       scriptUrls.push(match[1]);
     }
-  }
 
-  // Client ID usually resides in the final application bundles
-  for (const url of scriptUrls.reverse().slice(0, 8)) {
-    try {
-      const jsRes = await fetchWithTimeout(
-        url,
-        { headers: { 'user-agent': BROWSER_USER_AGENT } },
-        4000
-      );
-      if (!jsRes.ok) continue;
-      const body = await jsRes.text();
-      const idMatch =
-        body.match(/client_id\s*:\s*"([0-9a-zA-Z]{32})"/) ||
-        body.match(/client_id=([0-9a-zA-Z]{32})/);
-      if (idMatch?.[1]) {
-        return idMatch[1];
-      }
-    } catch {
-      // Try next bundle
+    // Fetch last 10 bundles in parallel (client_id lives near the end of SoundCloud's asset list)
+    const targets = scriptUrls.reverse().slice(0, 10);
+    const settled = await Promise.allSettled(
+      targets.map(async (url) => {
+        const jsRes = await fetchWithTimeout(
+          url,
+          { headers: { 'user-agent': BROWSER_USER_AGENT } },
+          3500
+        );
+        if (!jsRes.ok) return null;
+        const body = await jsRes.text();
+        const idMatch =
+          body.match(/client_id\s*:\s*["']([0-9a-zA-Z]{32})["']/) ||
+          body.match(/client_id=([0-9a-zA-Z]{32})/);
+        return idMatch?.[1] ?? null;
+      })
+    );
+
+    for (const r of settled) {
+      if (r.status === 'fulfilled' && r.value) return r.value;
     }
+  } catch {
+    // Ignore and let caller try next page
   }
-
   return null;
+}
+
+/**
+ * Extracts a live anonymous SoundCloud web `client_id` from SoundCloud desktop/mobile JS bundles.
+ */
+export async function discoverSoundCloudClientId(): Promise<string | null> {
+  const fromDesktop = await scanHtmlForClientId('https://soundcloud.com/');
+  if (fromDesktop) return fromDesktop;
+
+  const fromMobile = await scanHtmlForClientId('https://m.soundcloud.com/');
+  if (fromMobile) return fromMobile;
+
+  return SC_FALLBACK_CLIENT_IDS[0];
 }
 
 export async function getSoundCloudClientId(
@@ -348,7 +371,11 @@ export async function downloadSoundCloudTrack(
             (contentType.includes('mpeg') || contentType.includes('mp4') || contentType.includes('aac'))
           ) {
             const bytes = new Uint8Array(await audioRes.arrayBuffer());
-            if (bytes.byteLength > 10_000 && bytes.byteLength <= MAX_AUDIO_BYTES) {
+            if (
+              bytes.byteLength > 10_000 &&
+              bytes.byteLength <= MAX_AUDIO_BYTES &&
+              isValidAudioBytes(bytes)
+            ) {
               const isMp4 = contentType.includes('mp4') || contentType.includes('aac');
               return {
                 data: bytes,
@@ -415,7 +442,13 @@ export async function downloadSoundCloudTrack(
         if (len > MAX_AUDIO_BYTES) continue;
 
         const bytes = new Uint8Array(await mp3Res.arrayBuffer());
-        if (bytes.byteLength < 10_000 || bytes.byteLength > MAX_AUDIO_BYTES) continue;
+        if (
+          bytes.byteLength < 10_000 ||
+          bytes.byteLength > MAX_AUDIO_BYTES ||
+          !isValidAudioBytes(bytes)
+        ) {
+          continue;
+        }
 
         return {
           data: bytes,
@@ -428,7 +461,7 @@ export async function downloadSoundCloudTrack(
 
       if (proto === 'hls') {
         const bytes = await downloadHlsMp3(resolved.url);
-        if (bytes && bytes.byteLength >= 10_000) {
+        if (bytes && bytes.byteLength >= 10_000 && isValidAudioBytes(bytes)) {
           return {
             data: bytes,
             mimeType: 'audio/mpeg',

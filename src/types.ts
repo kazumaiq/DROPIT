@@ -167,7 +167,17 @@ export type TgInlineQueryResult = TgInlineQueryResultCachedAudio | TgInlineQuery
 export type DeliveryMode = 'instant' | 'picker';
 export type CaptionStyle = 'rich' | 'compact' | 'minimal';
 export type AudioQuality = 'auto' | 'hd' | 'sd';
-export type ProviderId = 'soundcloud' | 'hitmotop' | 'jiosaavn' | 'audius' | 'custom';
+export type ProviderId =
+  | 'youtube'
+  | 'skysound'
+  | 'muzofond'
+  | 'mp3xa'
+  | 'muzmo'
+  | 'soundcloud'
+  | 'jiosaavn'
+  | 'audius'
+  | 'hitmotop'
+  | 'custom';
 
 export interface BotSettings {
   forceSubEnabled: boolean;
