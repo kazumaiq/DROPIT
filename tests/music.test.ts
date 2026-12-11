@@ -1,24 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deduplicateTracks,
+  rescueSearchForCandidate,
   scoreTrackCandidate,
   searchAllProviders,
   selectDiverseCandidates,
 } from '../src/music/engine';
 import { cleanSearchQuery } from '../src/music/metadata';
+import { parseDriveMusicHtml } from '../src/music/providers/drivemusic';
 import { parseDurationString, parseHitmotopHtml } from '../src/music/providers/hitmotop';
+import { parseMorsMusicHtml } from '../src/music/providers/morsmusic';
 import { parseMp3xaHtml } from '../src/music/providers/mp3xa';
 import { parseMuzmoHtml } from '../src/music/providers/muzmo';
 import { parseMuzofondHtml } from '../src/music/providers/muzofond';
 import { parseSkySoundHtml } from '../src/music/providers/skysound';
 import { downloadHlsMp3 } from '../src/music/providers/soundcloud';
 import {
+  decryptSaveTubePayload,
+  downloadYouTubeTrack,
   extractYouTubeVideoId,
   parseYouTubeMusicSearch,
   parseYouTubeWebSearch,
 } from '../src/music/providers/youtube';
 import {
   isValidAudioBytes,
+  isValidMp3Bytes,
   splitArtistAndTitle,
   type MusicSearchContext,
   type TrackCandidate,
@@ -424,5 +430,172 @@ https://cdn.example.com/seg2.mp3
     const bytes = await downloadHlsMp3('https://cdn.example.com/playlist.m3u8');
     expect(bytes).not.toBeNull();
     expect(Array.from(bytes!)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('strictly separates real MP3 bytes from M4A, ADTS AAC, HTML, and JSON', () => {
+    const id3Mp3 = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const paddedMp3 = new Uint8Array([0x00, 0x00, 0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0, 0, 0]);
+    const adtsAac = new Uint8Array([0xff, 0xf1, 0x50, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const m4a = new Uint8Array([0, 0, 0, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]);
+    const jsonErr = new TextEncoder().encode('{"error":"rate_limited"}');
+
+    expect(isValidMp3Bytes(id3Mp3)).toBe(true);
+    expect(isValidMp3Bytes(paddedMp3)).toBe(true);
+    expect(isValidMp3Bytes(adtsAac)).toBe(false);
+    expect(isValidMp3Bytes(m4a)).toBe(false);
+    expect(isValidMp3Bytes(jsonErr)).toBe(false);
+  });
+
+  it('parses DriveMusic and MorsMusic HTML responses cleanly', () => {
+    const dmHtml = `
+      <div class="music-popular__item">
+        <button data-url="/dl/oxbridge-loqo.mp3"></button>
+        <a class="popular-play-author" href="/song/1">LOQO</a>
+        <div class="popular-play-composition"><a href="/artist/1">OXBRIDGE</a></div>
+        <span>02:14</span>
+      </div>
+    `;
+    const dm = parseDriveMusicHtml(dmHtml, 'https://drivemusic.me', 5);
+    expect(dm).toHaveLength(1);
+    expect(dm[0]).toMatchObject({
+      provider: 'drivemusic',
+      artist: 'OXBRIDGE',
+      title: 'LOQO',
+      duration: 134,
+      streamUrl: 'https://drivemusic.me/dl/oxbridge-loqo.mp3',
+    });
+
+    const mmHtml = `
+      <div class="track mustoggler">
+        <div class="track-info">
+          <a class="media-link media-artist" href="/a">OXBRIDGE</a>
+          <a class="media-link media-name" href="/s">LOQO</a>
+        </div>
+        <div class="track-time">02:14</div>
+        <div class="track-control">
+          <a class="track-download" href="/load/998877/oxbridge-loqo.mp3"></a>
+        </div>
+      </div>
+    `;
+    const mm = parseMorsMusicHtml(mmHtml, 'https://ruo.morsmusic.org', 5);
+    expect(mm).toHaveLength(1);
+    expect(mm[0]).toMatchObject({
+      provider: 'morsmusic',
+      artist: 'OXBRIDGE',
+      title: 'LOQO',
+      duration: 134,
+      streamUrl: 'https://ruo.morsmusic.org/load/998877/oxbridge-loqo.mp3',
+    });
+  });
+
+  it('decrypts SaveTube AES-128-CBC payloads using Web Crypto API', async () => {
+    const keyHex = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
+    const keyBytes = new Uint8Array(keyHex.match(/.{2}/g)!.map((h) => Number.parseInt(h, 16)));
+    const iv = new Uint8Array(16).fill(7);
+    const plain = new TextEncoder().encode(
+      JSON.stringify({ key: 'st-key-99', title: 'OXBRIDGE - LOQO', audio_formats: [{ quality: '128' }] })
+    );
+    const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, [
+      'encrypt',
+    ]);
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, cryptoKey, plain));
+    const combined = new Uint8Array(iv.byteLength + cipher.byteLength);
+    combined.set(iv, 0);
+    combined.set(cipher, iv.byteLength);
+    const b64 = btoa(String.fromCharCode(...combined));
+
+    const decoded = await decryptSaveTubePayload(b64);
+    expect(decoded).toMatchObject({ key: 'st-key-99', title: 'OXBRIDGE - LOQO' });
+  });
+
+  it('downloads YouTube tracks strictly as MP3 via racing converter failover', async () => {
+    const validMp3 = new Uint8Array(15_000);
+    validMp3.set([0x49, 0x44, 0x33, 0x03, 0x00, 0x00], 0); // ID3v2 header
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      // cnv.cx fails, savetube fails, cnvmp3 succeeds with cached 320k MP3
+      if (url.includes('cnvmp3.com/check_database.php')) {
+        return Response.json({
+          success: true,
+          data: { server_path: 'https://cdn.cnvmp3.com/file/loqo.mp3' },
+        });
+      }
+      if (url === 'https://cdn.cnvmp3.com/file/loqo.mp3') {
+        return new Response(validMp3, {
+          status: 200,
+          headers: { 'content-type': 'audio/mpeg' },
+        });
+      }
+      return new Response('unavailable', { status: 503 });
+    });
+
+    const ytCandidate: TrackCandidate = {
+      cacheKey: 'yt:ykF-c68qTaI',
+      provider: 'youtube',
+      externalId: 'ykF-c68qTaI',
+      artist: 'OXBRIDGE, Maklsh',
+      title: 'LOQO',
+      duration: 134,
+      quality: 'MP3 320k',
+      coverUrl: null,
+      sourceUrl: 'https://music.youtube.com/watch?v=ykF-c68qTaI',
+      streamUrl: null,
+    };
+
+    const audio = await downloadYouTubeTrack(ytCandidate, 'auto');
+    expect(audio).not.toBeNull();
+    expect(audio!.ext).toBe('mp3');
+    expect(audio!.mimeType).toBe('audio/mpeg');
+    expect(audio!.quality).toBe('MP3 320k');
+    expect(audio!.size).toBe(15_000);
+  });
+
+  it('runs cross-provider rescue search with simplified artist when primary track host fails', async () => {
+    expect(cleanSearchQuery('OXBRIDGE, Maklsh - LOQO')).toBe('OXBRIDGE Maklsh LOQO');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('drivemusic.me') && decodeURIComponent(url).includes('OXBRIDGE LOQO')) {
+        return new Response(
+          `<div class="music-popular__item">
+            <button data-url="https://cdn.drivemusic.me/oxbridge-loqo.mp3"></button>
+            <a class="popular-play-author" href="/s/1">LOQO</a>
+            <div class="popular-play-composition"><a href="/a/1">OXBRIDGE</a></div>
+          </div>`,
+          { status: 200 }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const failedYt: TrackCandidate = {
+      cacheKey: 'yt:ykF-c68qTaI',
+      provider: 'youtube',
+      externalId: 'ykF-c68qTaI',
+      artist: 'OXBRIDGE, Maklsh',
+      title: 'LOQO',
+      duration: 134,
+      quality: 'MP3 320k',
+      coverUrl: 'https://i.ytimg.com/vi/ykF-c68qTaI/hqdefault.jpg',
+      sourceUrl: null,
+      streamUrl: null,
+    };
+
+    const backups = await rescueSearchForCandidate(
+      failedYt,
+      ['youtube', 'drivemusic'],
+      createMemoryMusicCtx(),
+      new Set(['yt:ykF-c68qTaI'])
+    );
+
+    expect(backups).toHaveLength(1);
+    expect(backups[0]).toMatchObject({
+      provider: 'drivemusic',
+      artist: 'OXBRIDGE',
+      title: 'LOQO',
+      duration: 134,
+      coverUrl: 'https://i.ytimg.com/vi/ykF-c68qTaI/hqdefault.jpg',
+    });
   });
 });

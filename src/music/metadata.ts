@@ -31,7 +31,7 @@ interface ItunesSearchItem {
  */
 export function cleanSearchQuery(raw: string): string {
   return raw
-    .replace(/[\u2010-\u2015\-–—|_•·]+/g, ' ')
+    .replace(/[\u2010-\u2015\-–—|_•·,;]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

@@ -8,8 +8,10 @@ import {
 } from './metadata';
 import { downloadAudiusTrack, searchAudius } from './providers/audius';
 import { downloadCustomTrack, searchCustomApi } from './providers/custom';
+import { downloadDriveMusicTrack, searchDriveMusic } from './providers/drivemusic';
 import { downloadHitmotopTrack, searchHitmotop } from './providers/hitmotop';
 import { downloadJioSaavnTrack, searchJioSaavn } from './providers/jiosaavn';
+import { downloadMorsMusicTrack, searchMorsMusic } from './providers/morsmusic';
 import { downloadMp3xaTrack, searchMp3xa } from './providers/mp3xa';
 import { downloadMuzmoTrack, searchMuzmo } from './providers/muzmo';
 import { downloadMuzofondTrack, searchMuzofond } from './providers/muzofond';
@@ -229,6 +231,10 @@ async function searchSingleProvider(
       return searchSkySound(query, limit);
     case 'muzofond':
       return searchMuzofond(query, limit);
+    case 'drivemusic':
+      return searchDriveMusic(query, limit);
+    case 'morsmusic':
+      return searchMorsMusic(query, limit);
     case 'mp3xa':
       return searchMp3xa(query, limit);
     case 'muzmo':
@@ -375,6 +381,71 @@ export async function searchAllProviders(
 }
 
 /**
+ * Rescue cross-provider MP3 search when a selected candidate's primary host fails.
+ * Simplifies multi-artist names (`OXBRIDGE, Maklsh` -> `OXBRIDGE`) and searches
+ * alternate strict-MP3 providers (excluding the failed provider) for the exact same song.
+ */
+export async function rescueSearchForCandidate(
+  failedTrack: TrackCandidate,
+  enabledProviders: ProviderId[],
+  ctx: MusicSearchContext,
+  excludeKeys: Set<string> = new Set()
+): Promise<TrackCandidate[]> {
+  const primaryArtist = failedTrack.artist.split(/[,;&/]|(?:\s+(?:feat\.?|ft\.?|x)\s+)/i)[0]?.trim() || failedTrack.artist;
+  const rescueQuery = cleanSearchQuery(`${primaryArtist} ${failedTrack.title}`);
+  if (!rescueQuery) return [];
+
+  const mp3BackupOrder: ProviderId[] = [
+    'youtube',
+    'skysound',
+    'muzofond',
+    'drivemusic',
+    'morsmusic',
+    'mp3xa',
+    'muzmo',
+    'soundcloud',
+    'audius',
+    'hitmotop',
+  ];
+
+  // Include all enabled strict-MP3 providers + fallback direct MP3 sites, skipping the failed provider
+  const targets = mp3BackupOrder.filter(
+    (p) => p !== failedTrack.provider && (enabledProviders.includes(p) || p === 'youtube' || p === 'skysound' || p === 'muzofond' || p === 'drivemusic')
+  );
+
+  const settled = await Promise.allSettled(
+    targets.map((p) => searchSingleProvider(p, rescueQuery, ctx, 5))
+  );
+
+  const raw: TrackCandidate[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled') {
+      for (const item of r.value) {
+        if (!excludeKeys.has(item.cacheKey)) {
+          raw.push({
+            ...item,
+            coverUrl: item.coverUrl ?? failedTrack.coverUrl,
+            duration: item.duration > 0 ? item.duration : failedTrack.duration,
+          });
+        }
+      }
+    }
+  }
+
+  if (raw.length === 0) return [];
+
+  const ranked = raw
+    .map((track) => ({
+      track,
+      score: scoreTrackCandidate(track, rescueQuery, targets),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.track);
+
+  return selectDiverseCandidates(deduplicateTracks(ranked), 4);
+}
+
+/**
  * Fetches small JPEG thumbnail bytes for Telegram audio cover art (<= 190 KB).
  */
 async function fetchCoverThumbnail(
@@ -421,6 +492,10 @@ export async function downloadTrack(
         return downloadDirectMp3(track, 'https://skysound7.net/');
       case 'muzofond':
         return downloadMuzofondTrack(track);
+      case 'drivemusic':
+        return downloadDriveMusicTrack(track);
+      case 'morsmusic':
+        return downloadMorsMusicTrack(track);
       case 'mp3xa':
         return downloadMp3xaTrack(track);
       case 'muzmo':

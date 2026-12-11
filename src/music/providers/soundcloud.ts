@@ -3,7 +3,7 @@ import {
   BROWSER_USER_AGENT,
   concatUint8Arrays,
   fetchWithTimeout,
-  isValidAudioBytes,
+  isValidMp3Bytes,
   splitArtistAndTitle,
   type DownloadedAudio,
   type MusicSearchContext,
@@ -368,20 +368,19 @@ export async function downloadSoundCloudTrack(
           if (
             audioRes.ok &&
             contentLen <= MAX_AUDIO_BYTES &&
-            (contentType.includes('mpeg') || contentType.includes('mp4') || contentType.includes('aac'))
+            contentType.includes('mpeg')
           ) {
             const bytes = new Uint8Array(await audioRes.arrayBuffer());
             if (
               bytes.byteLength > 10_000 &&
               bytes.byteLength <= MAX_AUDIO_BYTES &&
-              isValidAudioBytes(bytes)
+              isValidMp3Bytes(bytes)
             ) {
-              const isMp4 = contentType.includes('mp4') || contentType.includes('aac');
               return {
                 data: bytes,
-                mimeType: isMp4 ? 'audio/mp4' : 'audio/mpeg',
-                ext: isMp4 ? 'm4a' : 'mp3',
-                quality: 'Original',
+                mimeType: 'audio/mpeg',
+                ext: 'mp3',
+                quality: 'MP3 Original',
                 size: bytes.byteLength,
               };
             }
@@ -393,19 +392,18 @@ export async function downloadSoundCloudTrack(
     }
   }
 
-  // 2. Rank transcodings: prefer full progressive MP3 -> full HLS MP3 -> any progressive MP3
+  // 2. Rank transcodings: strictly prefer full progressive MP3 -> full HLS MP3 -> preview MP3
   const rankTranscoding = (t: SoundCloudTranscoding): number => {
     const proto = (t.format?.protocol || '').toLowerCase();
     const mime = (t.format?.mime_type || '').toLowerCase();
     const isMp3 = mime.includes('mpeg') || (t.preset || '').toLowerCase().includes('mp3');
-    if (proto.startsWith('cbc-') || proto.startsWith('ctr-')) return -100;
+    if (proto.startsWith('cbc-') || proto.startsWith('ctr-') || !isMp3) return -100;
 
     let score = 0;
     if (!t.snipped) score += 50;
-    if (proto === 'progressive' && isMp3) score += 40;
-    else if (proto === 'hls' && isMp3) score += 30;
-    else if (proto === 'progressive') score += 15;
-    else score -= 50; // Skip Opus/fMP4 HLS without ffmpeg
+    if (proto === 'progressive') score += 40;
+    else if (proto === 'hls') score += 30;
+    else score -= 50;
     return score;
   };
 
@@ -445,7 +443,7 @@ export async function downloadSoundCloudTrack(
         if (
           bytes.byteLength < 10_000 ||
           bytes.byteLength > MAX_AUDIO_BYTES ||
-          !isValidAudioBytes(bytes)
+          !isValidMp3Bytes(bytes)
         ) {
           continue;
         }
@@ -454,19 +452,19 @@ export async function downloadSoundCloudTrack(
           data: bytes,
           mimeType: 'audio/mpeg',
           ext: 'mp3',
-          quality: transcoding.snipped ? 'Preview' : 'MP3',
+          quality: transcoding.snipped ? 'MP3 Preview' : 'MP3',
           size: bytes.byteLength,
         };
       }
 
       if (proto === 'hls') {
         const bytes = await downloadHlsMp3(resolved.url);
-        if (bytes && bytes.byteLength >= 10_000 && isValidAudioBytes(bytes)) {
+        if (bytes && bytes.byteLength >= 10_000 && isValidMp3Bytes(bytes)) {
           return {
             data: bytes,
             mimeType: 'audio/mpeg',
             ext: 'mp3',
-            quality: transcoding.snipped ? 'Preview' : 'MP3',
+            quality: transcoding.snipped ? 'MP3 Preview' : 'MP3',
             size: bytes.byteLength,
           };
         }

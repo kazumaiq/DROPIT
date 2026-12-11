@@ -1,6 +1,7 @@
 import type { Repository } from '../db/repository';
 import {
   downloadTrack,
+  rescueSearchForCandidate,
   searchAllProviders,
   selectDiverseCandidates,
 } from '../music/engine';
@@ -156,16 +157,24 @@ async function downloadAndSendCandidate(
   query: string,
   sessionId?: string
 ): Promise<boolean> {
-  // Check exact cacheKey hit first
+  // Check exact cacheKey hit first (skip legacy M4A entries so delivery stays strictly MP3)
   const cached = await ctx.repo.getCachedTrackByKey(candidate.cacheKey);
   if (cached) {
-    const ok = await sendCachedTrack(ctx, cached, { query, sessionId });
-    if (ok) return true;
+    if (cached.quality.toUpperCase().includes('M4A')) {
+      await ctx.repo.deleteCachedTrack(cached.cache_key);
+    } else {
+      const ok = await sendCachedTrack(ctx, cached, { query, sessionId });
+      if (ok) return true;
+    }
   }
 
   const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
   const downloaded = await downloadTrack(candidate, musicCtx);
   if (!downloaded) return false;
+  // Strictly enforce MP3 output when not explicitly using optional M4A JioSaavn source
+  if (downloaded.ext !== 'mp3' && candidate.provider !== 'jiosaavn') {
+    return false;
+  }
 
   const style = resolveCaptionStyle(ctx);
   const isFav = await ctx.repo.isFavorite(ctx.user.id, candidate.cacheKey);
@@ -259,13 +268,17 @@ async function downloadAndSendCandidate(
 export async function deliverInstantTrack(ctx: DeliveryContext, query: string): Promise<void> {
   await ctx.repo.incrementUserSearch(ctx.user.id);
 
-  // Tier 0: Direct normalized query hit in D1 Telegram file_id cache
+  // Tier 0: Direct normalized query hit in D1 Telegram file_id cache (MP3 only)
   const isUrl = /^https?:\/\//i.test(query.trim());
   if (!isUrl) {
     const queryCached = await ctx.repo.findCachedTrackByQuery(query);
     if (queryCached) {
-      const ok = await sendCachedTrack(ctx, queryCached, { query });
-      if (ok) return;
+      if (queryCached.quality.toUpperCase().includes('M4A')) {
+        await ctx.repo.deleteCachedTrack(queryCached.cache_key);
+      } else {
+        const ok = await sendCachedTrack(ctx, queryCached, { query });
+        if (ok) return;
+      }
     }
   }
 
@@ -312,9 +325,11 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       text: formatSearchingStatus(`${results[0].artist} — ${results[0].title}`, ctx.settings, 'download'),
     });
 
-    // Resilient cross-provider download waterfall across top 5 diverse candidates
-    const candidates = selectDiverseCandidates(results, 5);
+    // Resilient cross-provider MP3 download waterfall across top 6 diverse candidates
+    const candidates = selectDiverseCandidates(results, 6);
+    const triedKeys = new Set<string>();
     for (let i = 0; i < candidates.length; i++) {
+      triedKeys.add(candidates[i].cacheKey);
       try {
         const sent = await downloadAndSendCandidate(ctx, candidates[i], query, sessionId);
         if (sent) {
@@ -332,7 +347,32 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       }
     }
 
-    // If automatic download failed for top 3, convert status message into interactive picker so user can try other sources
+    // Relentless rescue search: query alternate MP3 databases with simplified primary artist + title
+    const rescueCandidates = await rescueSearchForCandidate(
+      results[0],
+      ctx.settings.enabledProviders,
+      musicCtx,
+      triedKeys
+    );
+    for (const rescue of rescueCandidates.slice(0, 3)) {
+      try {
+        const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId);
+        if (sent) {
+          if (shouldAutoDeleteStatus(ctx)) {
+            await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+          }
+          return;
+        }
+      } catch (err) {
+        await ctx.repo.logError(
+          'instant_drop_rescue',
+          `Rescue attempt failed (${rescue.provider})`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    // If all automatic downloads failed, show interactive picker so user can try other sources
     const perPage = ctx.settings.maxResultsPerPage;
     await ctx.api.editMessageText({
       chat_id: ctx.chatId,
@@ -422,6 +462,7 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
 
 /**
  * Delivers a specific candidate chosen from a search session picker.
+ * Tries primary candidate -> same-song mirrors -> cross-provider rescue MP3 search.
  */
 export async function deliverSessionTrack(
   ctx: DeliveryContext,
@@ -443,7 +484,9 @@ export async function deliverSessionTrack(
 
   try {
     const attempts = [candidate, ...(candidate.meta?.mirrors ?? [])];
+    const triedKeys = new Set<string>();
     for (const attempt of attempts) {
+      triedKeys.add(attempt.cacheKey);
       const ok = await downloadAndSendCandidate(ctx, attempt, session.query, sessionId);
       if (ok) {
         if (shouldAutoDeleteStatus(ctx)) {
@@ -452,6 +495,25 @@ export async function deliverSessionTrack(
         return true;
       }
     }
+
+    // Primary + mirrors failed -> relentlessly search alternate MP3 providers for this exact track
+    const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
+    const rescueCandidates = await rescueSearchForCandidate(
+      candidate,
+      ctx.settings.enabledProviders,
+      musicCtx,
+      triedKeys
+    );
+    for (const rescue of rescueCandidates.slice(0, 3)) {
+      const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId);
+      if (ok) {
+        if (shouldAutoDeleteStatus(ctx)) {
+          await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
+        }
+        return true;
+      }
+    }
+
     await ctx.api.editMessageText({
       chat_id: ctx.chatId,
       message_id: statusMsg.message_id,

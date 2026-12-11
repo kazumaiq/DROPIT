@@ -153,6 +153,37 @@ export function isValidAudioBytes(b: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * Strictly validates MP3 audio bytes (ID3v2 tag or MPEG Layer I/II/III frame sync).
+ * Rejects HTML/JSON error pages, M4A/MP4 containers, OGG/FLAC, and raw ADTS AAC.
+ */
+export function isValidMp3Bytes(b: Uint8Array): boolean {
+  if (b.byteLength < 12) return false;
+  // Explicitly reject MP4/M4A (`....ftyp`), OggS, fLaC, RIFF, HTML/JSON
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return false;
+  if (b[0] === 0x3c || b[0] === 0x7b) return false; // '<' HTML or '{' JSON
+
+  // ID3v2 header
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return true;
+
+  // Check raw MPEG Audio frame sync (skipping optional leading 0x00 padding)
+  const isMpegFrameSync = (b0: number, b1: number): boolean =>
+    b0 === 0xff &&
+    (b1 & 0xe0) === 0xe0 &&
+    (b1 & 0x18) !== 0x08 && // MPEG version != reserved
+    (b1 & 0x06) !== 0x00; // Layer != reserved (excludes ADTS AAC)
+
+  if (isMpegFrameSync(b[0], b[1])) return true;
+
+  const scanLimit = Math.min(b.byteLength - 4, 256);
+  for (let i = 1; i < scanLimit; i++) {
+    if (b[i] === 0x49 && b[i + 1] === 0x44 && b[i + 2] === 0x33) return true;
+    if (isMpegFrameSync(b[i], b[i + 1])) return true;
+    if (b[i] !== 0x00) break;
+  }
+  return false;
+}
+
 export function stripHtmlTags(raw: string): string {
   return decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')

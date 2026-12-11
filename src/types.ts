@@ -173,6 +173,8 @@ export type ProviderId =
   | 'muzofond'
   | 'mp3xa'
   | 'muzmo'
+  | 'drivemusic'
+  | 'morsmusic'
   | 'soundcloud'
   | 'jiosaavn'
   | 'audius'

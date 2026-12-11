@@ -16,19 +16,19 @@
 - **Инлайн-режим (`@ваш_бот Kordhell`):** отправка треков в любой чат без добавления бота.
 - **Гибкие настройки чата (`/settings`):** админы группы могут переключать режим (*Мгновенный дроп / Список*), стиль подписи (*Карточка / Компакт / Минимал*), триггер `track` и автоудаление статусов.
 
-### Мульти-источниковый поиск музыки (9 бесплатных баз без API-ключей)
-Параллельный поиск, каноническая нормализация и подгрузка HD-обложек через **Deezer + iTunes**, умное ранжирование, проверка аудио-заголовков (magic bytes) и автоматический межпровайдерный фолбэк:
-1. **D1 Telegram `file_id` Cache** (мгновенная выдача)
-2. **YouTube Music + YouTube** (InnerTube `WEB_REMIX` + `WEB` — находит официальные релизы и свежие новинки в течение часа после выхода + прямые ссылки `youtube.com` / `music.youtube.com` / `youtu.be`)
-3. **SkySound7** (прямой MP3 320k, обширная СНГ/мировая база)
-4. **Muzofond** (прямой MP3 320k, быстрый поиск по русским и мировым трекам)
-5. **MP3XA** (прямой MP3 320k)
-6. **Muzmo** (прямой MP3)
-7. **SoundCloud** (автообновление `client_id` с desktop/mobile, progressive MP3 + сборка HLS MP3, прямые ссылки SoundCloud)
-8. **JioSaavn HD** (320kbps M4A + 500×500 обложки)
-9. **Audius** (открытый API, MP3 320k)
-10. **Hitmotop** (опциональный прямой MP3-источник, включается в админке)
-11. **Custom Audio API** (опциональный внешний бэкенд, задаётся в админке)
+### Мульти-источниковый поиск музыки (строго MP3, 10 бесплатных баз без ключей)
+Параллельный поиск, каноническая нормализация и подгрузка HD-обложек через **Deezer + iTunes**, строгая проверка MP3-заголовков (`ID3` / MPEG sync), кросс-провайдерные зеркала и автоматический rescue-поиск:
+1. **D1 Telegram `file_id` Cache** (мгновенная выдача MP3)
+2. **YouTube Music + YouTube → MP3 320k** (InnerTube `WEB_REMIX` + `WEB` находит любые релизы, включая новинки <24ч, а 3-уровневый пул из 9 независимых конвертеров — `cnv.cx`, `cnvmp3`, `savetube`, `yt2song`, `convert1s`, `ezsrv`, `savenow`, `ytmp3.tube`, `etacloud` — отдаёт строго чистый `.mp3` прямо с Cloudflare Workers!)
+3. **SkySound7** (прямой MP3 320k)
+4. **Muzofond** (прямой MP3 320k)
+5. **DriveMusic** (прямой MP3 320k)
+6. **MorsMusic** (прямой MP3 320k)
+7. **MP3XA** (прямой MP3 320k)
+8. **Muzmo** (прямой MP3)
+9. **SoundCloud** (строго MP3 — автообновление `client_id` с desktop/mobile, progressive + HLS MP3)
+10. **Audius** (открытый API, MP3 320k)
+11. **Hitmotop / JioSaavn / Custom Audio API** (дополнительные источники, включаются в `/admin`)
 
 ### Премиум-дизайн (Bot API 9.4+)
 - Используются ваши кастомные Telegram Premium Emoji (`<tg-emoji emoji-id="...">`) в сообщениях и `icon_custom_emoji_id` + цветные стили (`primary`, `success`, `danger`) на инлайн-кнопках.
@@ -98,7 +98,7 @@ npm run deploy
 ```bash
 npm install
 npm run typecheck   # строгая проверка TypeScript
-npm test            # 25 юнит- и SQLite-интеграционных тестов
+npm test            # 30 юнит- и SQLite-интеграционных тестов
 npm run deploy:dry  # проверка бандла Cloudflare Worker
 ```
 
