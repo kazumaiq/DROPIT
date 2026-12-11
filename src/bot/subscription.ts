@@ -39,15 +39,42 @@ export async function checkUserSubscription(
   repo: Repository,
   user: UserRecord,
   settings: BotSettings,
-  options: { bypassCache?: boolean } = {}
+  options: {
+    bypassCache?: boolean;
+    isAnonymousGroupAdmin?: boolean;
+    senderChat?: { id: number; username?: string };
+  } = {}
 ): Promise<SubscriptionCheckResult> {
-  if (!settings.forceSubEnabled || user.is_admin === 1 || user.is_vip === 1) {
+  if (
+    !settings.forceSubEnabled ||
+    user.is_admin === 1 ||
+    user.is_vip === 1 ||
+    options.isAnonymousGroupAdmin
+  ) {
     return { allowed: true, missingChannels: [], checkedLive: false, convertedNow: false };
   }
 
   const channels = await repo.listRequiredChannels(true);
   if (channels.length === 0) {
     return { allowed: true, missingChannels: [], checkedLive: false, convertedNow: false };
+  }
+
+  // If posting via Send-As-Channel (Telegram hides personal user_id, so getChatMember cannot be called on a channel ID)
+  if (user.id <= 0 || options.senderChat) {
+    const sc = options.senderChat;
+    if (sc) {
+      const matchesRequired = channels.some((ch) => {
+        const cid = ch.chat_id.toLowerCase();
+        return (
+          cid === String(sc.id) ||
+          (sc.username && cid === `@${sc.username.toLowerCase()}`)
+        );
+      });
+      if (matchesRequired) {
+        return { allowed: true, missingChannels: [], checkedLive: false, convertedNow: false };
+      }
+    }
+    return { allowed: false, missingChannels: channels, checkedLive: false, convertedNow: false };
   }
 
   // Fast cache path if recently verified

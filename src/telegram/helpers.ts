@@ -33,6 +33,12 @@ export function formatNumber(n: number): string {
 
 export function formatUserMention(user: Pick<TgUser, 'id' | 'first_name' | 'username'>): string {
   const name = escapeHtml(user.first_name || user.username || `ID ${user.id}`);
+  if (user.id <= 0) {
+    if (user.username) {
+      return `<a href="https://t.me/${escapeHtml(user.username)}">${name}</a>`;
+    }
+    return `<b>${name}</b>`;
+  }
   return `<a href="tg://user?id=${user.id}">${name}</a>`;
 }
 

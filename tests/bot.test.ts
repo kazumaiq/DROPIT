@@ -455,4 +455,85 @@ describe('DROPIT Bot end-to-end integration', () => {
     expect(String(welcome?.body.text)).toContain('подключён к чату');
     expect(String(welcome?.body.text)).toContain('track название');
   });
+
+  it('responds to Anonymous Group Admin (GroupAnonymousBot 1087968824) for /settings and track queries', async () => {
+    await ensureSchema(env);
+    const repo = new Repository(env.DB, env);
+    await repo.saveCachedTrack({
+      cacheKey: 'sc:909',
+      provider: 'soundcloud',
+      externalId: '909',
+      title: 'Kazumaiq Beat',
+      artist: 'kazumaiq',
+      duration: 120,
+      quality: 'MP3',
+      fileId: 'CQACAgIAAxkBA_ANON_HIT',
+      fileSize: 2100000,
+      query: 'kazumaiq',
+    });
+
+    const groupChat = { id: -100777111, type: 'supergroup' as const, title: 'corner kazumaiq' };
+    const anonFrom = {
+      id: 1087968824,
+      is_bot: true,
+      first_name: 'Group',
+      username: 'GroupAnonymousBot',
+    };
+
+    // 1. Anonymous admin runs /settings@dropit_music_bot
+    await processUpdate(env, {
+      update_id: 11,
+      message: {
+        message_id: 101,
+        date: 1700000030,
+        chat: groupChat,
+        from: anonFrom,
+        sender_chat: groupChat,
+        author_signature: 'kazumaiq',
+        text: '/settings@dropit_music_bot',
+      },
+    });
+
+    const settingsMsg = tgCalls.find((c) => c.method === 'sendMessage');
+    expect(settingsMsg).toBeDefined();
+    expect(String(settingsMsg?.body.text)).toContain('Настройки чата');
+
+    // 2. Anonymous admin writes `track kazumaiq`
+    tgCalls = [];
+    await processUpdate(env, {
+      update_id: 12,
+      message: {
+        message_id: 102,
+        date: 1700000031,
+        chat: groupChat,
+        from: anonFrom,
+        sender_chat: groupChat,
+        author_signature: 'kazumaiq',
+        text: 'track kazumaiq',
+      },
+    });
+
+    const audioCall = tgCalls.find((c) => c.method === 'sendAudio');
+    expect(audioCall).toBeDefined();
+    expect(audioCall?.body.audio).toBe('CQACAgIAAxkBA_ANON_HIT');
+  });
+
+  it('handles Send-As-Channel (Channel_Bot 136817688) safely without invalid tg://user links', async () => {
+    await processUpdate(env, {
+      update_id: 13,
+      message: {
+        message_id: 103,
+        date: 1700000032,
+        chat: { id: -100777111, type: 'supergroup', title: 'corner kazumaiq' },
+        from: { id: 136817688, is_bot: true, first_name: 'Channel', username: 'Channel_Bot' },
+        sender_chat: { id: -100888222, type: 'channel', title: 'Phonk Channel' },
+        text: 'track Kordhell',
+      },
+    });
+
+    const gateMsg = tgCalls.find((c) => c.method === 'sendMessage');
+    expect(gateMsg).toBeDefined();
+    expect(String(gateMsg?.body.text)).toContain('<b>Phonk Channel</b>');
+    expect(String(gateMsg?.body.text)).not.toContain('tg://user?id=-');
+  });
 });

@@ -10,8 +10,10 @@ import type {
   DeliveryMode,
   Env,
   TgCallbackQuery,
+  TgChat,
   TgChatMemberUpdated,
   TgMessage,
+  TgUser,
   UserRecord,
 } from '../types';
 import { em } from '../ui/emoji';
@@ -110,6 +112,12 @@ export async function handleMyChatMember(
   }
 }
 
+export interface MessageActorContext {
+  actor: TgUser;
+  isAnonymousGroupAdmin: boolean;
+  senderChat?: TgChat;
+}
+
 export async function handleUserMessage(
   api: TelegramApi,
   repo: Repository,
@@ -117,11 +125,15 @@ export async function handleUserMessage(
   env: Env,
   msg: TgMessage,
   user: UserRecord,
-  chatRecord: ChatRecord | null
+  chatRecord: ChatRecord | null,
+  actorCtx?: MessageActorContext
 ): Promise<void> {
   const text = (msg.text || '').trim();
   if (!text) return;
 
+  const actor: TgUser = actorCtx?.actor ?? msg.from ?? { id: msg.chat.id, first_name: msg.chat.title || 'User' };
+  const isAnonymousGroupAdmin = actorCtx?.isAnonymousGroupAdmin ?? false;
+  const senderChat = actorCtx?.senderChat ?? msg.sender_chat;
   const isPrivate = msg.chat.type === 'private';
   const isAdmin = user.is_admin === 1;
 
@@ -144,7 +156,7 @@ export async function handleUserMessage(
   }
 
   // Disabled group chat guard
-  if (!isPrivate && chatRecord && chatRecord.is_enabled === 0 && !isAdmin) {
+  if (!isPrivate && chatRecord && chatRecord.is_enabled === 0 && !isAdmin && !isAnonymousGroupAdmin) {
     return;
   }
 
@@ -172,7 +184,7 @@ export async function handleUserMessage(
             api,
             repo,
             chatId: msg.chat.id,
-            user: msg.from!,
+            user: actor,
             missingChannels: sub.missingChannels,
             actionType: 'track',
             payload: '',
@@ -188,6 +200,9 @@ export async function handleUserMessage(
             repo,
             settings,
             user,
+            actor,
+            isAnonymousGroupAdmin,
+            senderChat,
             chatRecord,
             msg,
             kind: 'track',
@@ -200,7 +215,7 @@ export async function handleUserMessage(
       if (isPrivate) {
         await api.sendMessage({
           chat_id: msg.chat.id,
-          text: formatWelcomeDm(botName, msg.from!, settings, isAdmin),
+          text: formatWelcomeDm(botName, actor, settings, isAdmin),
           reply_markup: buildWelcomeKeyboard(me?.username, channelUrl, settings, isAdmin),
         });
       } else {
@@ -285,7 +300,8 @@ export async function handleUserMessage(
           reply_markup: buildUserSettingsKeyboard(user, settings),
         });
       } else if (chatRecord) {
-        const canEdit = await isGroupChatAdmin(api, msg.chat.id, user.id, isAdmin);
+        const canEdit =
+          isAnonymousGroupAdmin || (await isGroupChatAdmin(api, msg.chat.id, user.id, isAdmin));
         if (!canEdit) {
           const p = settings.premiumEmojiEnabled;
           await api.sendMessage({
@@ -335,6 +351,9 @@ export async function handleUserMessage(
     repo,
     settings,
     user,
+    actor,
+    isAnonymousGroupAdmin,
+    senderChat,
     chatRecord,
     msg,
     kind: trigger.kind,
@@ -347,16 +366,36 @@ async function executeTrackRequest(params: {
   repo: Repository;
   settings: BotSettings;
   user: UserRecord;
+  actor: TgUser;
+  isAnonymousGroupAdmin: boolean;
+  senderChat?: TgChat;
   chatRecord: ChatRecord | null;
   msg: TgMessage;
   kind: 'track' | 'search' | 'url';
   query: string;
 }): Promise<void> {
-  const { api, repo, settings, user, chatRecord, msg, kind, query } = params;
+  const {
+    api,
+    repo,
+    settings,
+    user,
+    actor,
+    isAnonymousGroupAdmin,
+    senderChat,
+    chatRecord,
+    msg,
+    kind,
+    query,
+  } = params;
   const isPrivate = msg.chat.type === 'private';
 
   // Rate limit for regular users
-  if (user.is_admin === 0 && user.is_vip === 0 && settings.rateLimitSeconds > 0) {
+  if (
+    !isAnonymousGroupAdmin &&
+    user.is_admin === 0 &&
+    user.is_vip === 0 &&
+    settings.rateLimitSeconds > 0
+  ) {
     const waitSec = await repo.checkRateLimit(user.id, settings.rateLimitSeconds);
     if (waitSec > 0) {
       await api.sendMessage({
@@ -370,7 +409,10 @@ async function executeTrackRequest(params: {
   }
 
   // Mandatory subscription gate
-  const sub = await checkUserSubscription(api, repo, user, settings);
+  const sub = await checkUserSubscription(api, repo, user, settings, {
+    isAnonymousGroupAdmin,
+    senderChat,
+  });
   if (!sub.allowed) {
     await sendSubscriptionGate({
       api,
@@ -378,7 +420,7 @@ async function executeTrackRequest(params: {
       chatId: msg.chat.id,
       replyToMsgId: msg.message_id,
       messageThreadId: msg.message_thread_id,
-      user: msg.from!,
+      user: actor,
       missingChannels: sub.missingChannels,
       actionType: kind === 'search' ? 'search' : 'track',
       payload: query,

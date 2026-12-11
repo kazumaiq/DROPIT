@@ -72,6 +72,8 @@ export interface TgMessage {
   message_thread_id?: number;
   from?: TgUser;
   sender_chat?: TgChat;
+  author_signature?: string;
+  is_automatic_forward?: boolean;
   date: number;
   chat: TgChat;
   text?: string;
