@@ -153,6 +153,15 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at INTEGER NOT NULL,
     finished_at INTEGER
   )`,
+  `CREATE TABLE IF NOT EXISTS ephemeral_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'picker',
+    delete_at INTEGER NOT NULL,
+    UNIQUE(chat_id, message_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ephemeral_delete_at ON ephemeral_messages(delete_at)`,
 ];
 
 let bootstrapped = false;

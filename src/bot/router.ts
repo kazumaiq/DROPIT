@@ -14,6 +14,7 @@ import {
   handleUserCallback,
   handleUserMessage,
 } from './commands';
+import { purgeDueEphemeralMessages } from './cleanup';
 import { handleInlineQuery } from './inline';
 
 /** Telegram proxy bot ID for Anonymous Group Administrators */
@@ -59,6 +60,14 @@ export async function processUpdate(
   const api = new TelegramApi(env.BOT_TOKEN);
   const repo = new Repository(env.DB, env);
   const settings = await getBotSettings(env);
+
+  // Opportunistically delete any expired (>60s) search pickers/notices in this chat
+  const activeChatId = update.message?.chat.id ?? update.callback_query?.message?.chat.id;
+  if (activeChatId !== undefined) {
+    const cleanupPromise = purgeDueEphemeralMessages(api, repo, activeChatId, 10);
+    if (execCtx) execCtx.waitUntil(cleanupPromise);
+    else await cleanupPromise;
+  }
 
   try {
     // 1. Bot added/removed from a group chat

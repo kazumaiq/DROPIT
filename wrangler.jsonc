@@ -21,5 +21,8 @@
     "ADMIN_IDS": "881379104",
     "REQUIRED_CHANNEL": "@kazumaiqq",
     "REQUIRED_CHANNEL_URL": "https://t.me/kazumaiqq"
+  },
+  "triggers": {
+    "crons": ["* * * * *"]
   }
 }

@@ -1,4 +1,5 @@
 import { syncBotCommands } from './bot/admin/panel';
+import { purgeDueEphemeralMessages } from './bot/cleanup';
 import { processUpdate } from './bot/router';
 import { diagnoseChannelAccess } from './bot/subscription';
 import { getBotName } from './config';
@@ -135,6 +136,18 @@ export default {
         hasDb: Boolean(env.DB),
         hasSecret: Boolean(env.WEBHOOK_SECRET),
       })
+    );
+  },
+
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (!env.BOT_TOKEN || !env.DB) return;
+    ctx.waitUntil(
+      (async () => {
+        await ensureSchema(env);
+        const api = new TelegramApi(env.BOT_TOKEN);
+        const repo = new Repository(env.DB, env);
+        await purgeDueEphemeralMessages(api, repo, undefined, 40);
+      })()
     );
   },
 };

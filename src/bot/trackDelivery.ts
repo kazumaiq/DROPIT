@@ -32,6 +32,7 @@ import {
   formatTrackCaption,
 } from '../ui/formatters';
 import { buildSearchPickerKeyboard, buildTrackActionsKeyboard } from '../ui/keyboards';
+import { EPHEMERAL_PICKER_TTL_SEC, scheduleEphemeralMessage } from './cleanup';
 
 export interface DeliveryContext {
   api: TelegramApi;
@@ -324,6 +325,10 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
         message_id: statusMsg.message_id,
         text: formatNotFound(query, ctx.settings),
       });
+      await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+        ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+        kind: 'notice',
+      });
       return;
     }
 
@@ -346,6 +351,11 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
         message_id: statusMsg.message_id,
         text: formatSearchPicker(query, results, 0, perPage, ctx.settings),
         reply_markup: buildSearchPickerKeyboard(sessionId, results.length, 0, perPage, ctx.settings),
+      });
+      await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+        ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+        kind: 'picker',
+        replacePrevious: true,
       });
       return;
     }
@@ -433,6 +443,11 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
         formatSearchPicker(query, results, 0, perPage, ctx.settings),
       reply_markup: buildSearchPickerKeyboard(sessionId, results.length, 0, perPage, ctx.settings),
     });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'picker',
+      replacePrevious: true,
+    });
   } catch (err) {
     await ctx.repo.logError(
       'instant_drop',
@@ -443,6 +458,10 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       chat_id: ctx.chatId,
       message_id: statusMsg.message_id,
       text: formatDownloadError(query, ctx.settings),
+    });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'notice',
     });
   }
 }
@@ -479,6 +498,10 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
         message_id: statusMsg.message_id,
         text: formatNotFound(query, ctx.settings),
       });
+      await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+        ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+        kind: 'notice',
+      });
       return;
     }
 
@@ -496,6 +519,11 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
       text: formatSearchPicker(query, results, 0, perPage, ctx.settings),
       reply_markup: buildSearchPickerKeyboard(sessionId, results.length, 0, perPage, ctx.settings),
     });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'picker',
+      replacePrevious: true,
+    });
   } catch (err) {
     await ctx.repo.logError(
       'search_picker',
@@ -506,6 +534,10 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
       chat_id: ctx.chatId,
       message_id: statusMsg.message_id,
       text: formatDownloadError(query, ctx.settings),
+    });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'notice',
     });
   }
 }
@@ -583,6 +615,10 @@ export async function deliverSessionTrack(
       message_id: statusMsg.message_id,
       text: formatDownloadError(`${candidate.artist} — ${candidate.title}`, ctx.settings),
     });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'notice',
+    });
     return false;
   } catch (err) {
     await ctx.repo.logError(
@@ -594,6 +630,10 @@ export async function deliverSessionTrack(
       chat_id: ctx.chatId,
       message_id: statusMsg.message_id,
       text: formatDownloadError(`${candidate.artist} — ${candidate.title}`, ctx.settings),
+    });
+    await scheduleEphemeralMessage(ctx.api, ctx.repo, ctx.chatId, statusMsg.message_id, {
+      ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+      kind: 'notice',
     });
     return false;
   }

@@ -1002,4 +1002,109 @@ export class Repository {
       .all<{ provider: string; count: number }>();
     return res.results;
   }
+
+  // ====================
+  // Ephemeral Auto-Delete Queue (1-minute cleanup for pickers & temp menus)
+  // ====================
+
+  async scheduleMessageDelete(
+    chatId: number,
+    messageId: number,
+    ttlSec = 60,
+    kind = 'picker'
+  ): Promise<void> {
+    const deleteAt = nowSec() + Math.max(5, ttlSec);
+    await this.db
+      .prepare(
+        `INSERT INTO ephemeral_messages (chat_id, message_id, kind, delete_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(chat_id, message_id) DO UPDATE SET
+           kind = excluded.kind,
+           delete_at = excluded.delete_at`
+      )
+      .bind(chatId, messageId, kind, deleteAt)
+      .run();
+  }
+
+  async cancelScheduledDelete(chatId: number, messageId: number): Promise<void> {
+    await this.db
+      .prepare(`DELETE FROM ephemeral_messages WHERE chat_id = ? AND message_id = ?`)
+      .bind(chatId, messageId)
+      .run();
+  }
+
+  async popPreviousEphemeralByKind(
+    chatId: number,
+    kind: string,
+    excludeMessageId?: number
+  ): Promise<Array<{ chat_id: number; message_id: number }>> {
+    const res = excludeMessageId
+      ? await this.db
+          .prepare(
+            `SELECT chat_id, message_id FROM ephemeral_messages
+             WHERE chat_id = ? AND kind = ? AND message_id != ?`
+          )
+          .bind(chatId, kind, excludeMessageId)
+          .all<{ chat_id: number; message_id: number }>()
+      : await this.db
+          .prepare(
+            `SELECT chat_id, message_id FROM ephemeral_messages
+             WHERE chat_id = ? AND kind = ?`
+          )
+          .bind(chatId, kind)
+          .all<{ chat_id: number; message_id: number }>();
+
+    if (res.results.length > 0) {
+      if (excludeMessageId) {
+        await this.db
+          .prepare(
+            `DELETE FROM ephemeral_messages WHERE chat_id = ? AND kind = ? AND message_id != ?`
+          )
+          .bind(chatId, kind, excludeMessageId)
+          .run();
+      } else {
+        await this.db
+          .prepare(`DELETE FROM ephemeral_messages WHERE chat_id = ? AND kind = ?`)
+          .bind(chatId, kind)
+          .run();
+      }
+    }
+    return res.results;
+  }
+
+  async popDueEphemeralMessages(
+    limit = 30,
+    chatId?: number
+  ): Promise<Array<{ id: number; chat_id: number; message_id: number }>> {
+    const now = nowSec();
+    const res =
+      chatId !== undefined
+        ? await this.db
+            .prepare(
+              `SELECT id, chat_id, message_id FROM ephemeral_messages
+               WHERE chat_id = ? AND delete_at <= ?
+               ORDER BY delete_at ASC LIMIT ?`
+            )
+            .bind(chatId, now, limit)
+            .all<{ id: number; chat_id: number; message_id: number }>()
+        : await this.db
+            .prepare(
+              `SELECT id, chat_id, message_id FROM ephemeral_messages
+               WHERE delete_at <= ?
+               ORDER BY delete_at ASC LIMIT ?`
+            )
+            .bind(now, limit)
+            .all<{ id: number; chat_id: number; message_id: number }>();
+
+    if (res.results.length > 0) {
+      const ids = res.results.map((r) => r.id);
+      const placeholders = ids.map(() => '?').join(',');
+      await this.db
+        .prepare(`DELETE FROM ephemeral_messages WHERE id IN (${placeholders})`)
+        .bind(...ids)
+        .run();
+    }
+
+    return res.results;
+  }
 }

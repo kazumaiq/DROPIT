@@ -43,6 +43,7 @@ import {
   buildUserSettingsKeyboard,
   buildWelcomeKeyboard,
 } from '../ui/keyboards';
+import { EPHEMERAL_PICKER_TTL_SEC, scheduleEphemeralMessage } from './cleanup';
 import { checkUserSubscription, sendSubscriptionGate } from './subscription';
 import {
   deliverInstantTrack,
@@ -918,6 +919,10 @@ export async function handleUserCallback(
         text: 'Список поиска устарел — сделай новый запрос',
         show_alert: true,
       });
+      if (action === 'page' || action === 'pick') {
+        await api.deleteMessage(chatId, msg.message_id);
+        await repo.cancelScheduledDelete(chatId, msg.message_id);
+      }
       return;
     }
 
@@ -925,11 +930,16 @@ export async function handleUserCallback(
 
     if (action === 'open') {
       await api.answerCallbackQuery(cb.id);
-      await api.sendMessage({
+      const sent = await api.sendMessage({
         chat_id: chatId,
         text: formatSearchPicker(session.query, session.results, num, perPage, settings),
         reply_markup: buildSearchPickerKeyboard(sessionId, session.results.length, num, perPage, settings),
         ...(msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {}),
+      });
+      await scheduleEphemeralMessage(api, repo, chatId, sent.message_id, {
+        ttlSec: EPHEMERAL_PICKER_TTL_SEC,
+        kind: 'picker',
+        replacePrevious: true,
       });
       return;
     }
@@ -942,6 +952,7 @@ export async function handleUserCallback(
         text: formatSearchPicker(session.query, session.results, num, perPage, settings),
         reply_markup: buildSearchPickerKeyboard(sessionId, session.results.length, num, perPage, settings),
       });
+      await repo.scheduleMessageDelete(chatId, msg.message_id, EPHEMERAL_PICKER_TTL_SEC, 'picker');
       return;
     }
 
@@ -971,7 +982,7 @@ export async function handleUserCallback(
         text: chosen ? `Загружаю ${escapeHtml(chosen.title).slice(0, 40)}…` : 'Загружаю…',
       });
 
-      await deliverSessionTrack(
+      const delivered = await deliverSessionTrack(
         {
           api,
           repo,
@@ -985,6 +996,12 @@ export async function handleUserCallback(
         sessionId,
         num
       );
+
+      // In group chats, remove the search picker immediately after a track is sent so others can't spam the old buttons
+      if (delivered && !isPrivate) {
+        await api.deleteMessage(chatId, msg.message_id);
+        await repo.cancelScheduledDelete(chatId, msg.message_id);
+      }
       return;
     }
   }
