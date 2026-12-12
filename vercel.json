@@ -1,0 +1,9 @@
+{
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "functions": {
+    "api/ytmp3.mjs": {
+      "maxDuration": 30
+    }
+  }
+}

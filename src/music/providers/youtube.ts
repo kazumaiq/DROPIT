@@ -883,9 +883,68 @@ async function convertViaCnvMp3(
 }
 
 /**
- * Downloads ANY YouTube / YouTube Music track as STRICT MP3 (audio/mpeg) using
- * 2 lean abortable waves of 3 backends each (~7 fetches + ~9 fetches = max 16 subrequests),
- * strictly guarded by `ctx.budget` so Cloudflare Workers never hits the 50-subrequest limit.
+ * Normalizes user-supplied custom relay URL (e.g. `https://dropit.vercel.app` or
+ * `https://dropit.vercel.app/api/ytmp3`) into a YouTube MP3 streaming endpoint.
+ */
+export function buildRelayMp3Url(baseUrl: string, videoId: string, bitrate: string): string | null {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(clean)) return null;
+  const endpoint = /\/api\/ytmp3$/i.test(clean) ? clean : `${clean}/api/ytmp3`;
+  return `${endpoint}?v=${encodeURIComponent(videoId)}&bitrate=${encodeURIComponent(bitrate)}`;
+}
+
+/** 0. User's own free Vercel MP3 Relay (AWS IP — zero Cloudflare-to-Cloudflare 403!) */
+async function downloadViaRelay(
+  videoId: string,
+  bitrate: string,
+  relayBaseUrl: string,
+  signal: AbortSignal
+): Promise<ConverterOutcome> {
+  const url = buildRelayMp3Url(relayBaseUrl, videoId, bitrate);
+  if (!url) return { audio: null, reason: 'bad relay url' };
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        redirect: 'follow',
+        signal,
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'audio/mpeg,audio/*;q=0.9,*/*;q=0.5',
+        },
+      },
+      14_500
+    );
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const j = (await res.json()) as { error?: string };
+        if (j?.error) detail = `${detail}: ${j.error.slice(0, 40)}`;
+      } catch {
+        // ignore
+      }
+      return { audio: null, reason: detail };
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html') || ct.includes('application/json')) {
+      return { audio: null, reason: 'non-audio response' };
+    }
+    const qualityLabel = res.headers.get('x-audio-quality') || `MP3 ${bitrate}k`;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength < 10_000 || bytes.byteLength > MAX_AUDIO_BYTES) {
+      return { audio: null, reason: 'bad size' };
+    }
+    if (!isValidMp3Bytes(bytes)) return { audio: null, reason: 'invalid mp3' };
+    return { audio: makeMp3Result(bytes, qualityLabel) };
+  } catch (err) {
+    return { audio: null, reason: err instanceof Error ? err.message.slice(0, 45) : 'err' };
+  }
+}
+
+/**
+ * Downloads ANY YouTube / YouTube Music track as STRICT MP3 (audio/mpeg).
+ * Priority #0: User's Vercel MP3 Relay (`ctx.customApiUrl`, 1 subrequest, bypasses CF 403).
+ * Fallback: 2 lean abortable waves of 3 public MP3 backends guarded by `ctx.budget`.
  */
 export async function downloadYouTubeTrack(
   track: TrackCandidate,
@@ -896,6 +955,15 @@ export async function downloadYouTubeTrack(
   const bitrate = preferredQuality === 'sd' ? '128' : '320';
   const titleHint = `${track.artist} - ${track.title}`;
   const budget = ctx?.budget;
+
+  // Priority #0 (1 subrequest, max 15s): Vercel / custom MP3 relay (runs on non-CF IP)
+  if (ctx?.customApiUrl?.trim() && (!budget || budget.spend(1))) {
+    const relayAudio = await raceAbortableWave(
+      [{ name: 'relay', run: (s) => downloadViaRelay(videoId, bitrate, ctx.customApiUrl!, s) }],
+      15_000
+    );
+    if (relayAudio) return relayAudio;
+  }
 
   // Wave 1 (max 13s, ~8 fetches): 3 fastest low-subrequest MP3 backends (gives cnv.cx enough time to transcode + stream 8MB 320k MP3)
   if (!budget || budget.spend(8)) {
@@ -927,7 +995,7 @@ export async function downloadYouTubeTrack(
 
 /**
  * Live per-backend MP3 download diagnostic executed right on Cloudflare Workers
- * from `/admin -> Источники и кэш -> Тест MP3 загрузки` (~17 subrequests total).
+ * from `/admin -> Источники и кэш -> Тест MP3 загрузки` (~18 subrequests total).
  */
 export async function diagnoseMp3Backends(
   videoId = 'ykF-c68qTaI',
@@ -947,6 +1015,19 @@ export async function diagnoseMp3Backends(
   };
 
   const backends: Array<{ name: string; run: (s: AbortSignal) => Promise<ConverterOutcome> }> = [
+    ...(ctx?.customApiUrl?.trim()
+      ? [
+          {
+            name: 'Relay (Vercel)',
+            run: (s: AbortSignal) => downloadViaRelay(videoId, '320', ctx.customApiUrl!, s),
+          },
+        ]
+      : [
+          {
+            name: 'Relay (Vercel)',
+            run: async () => ({ audio: null, reason: 'не задан («Свой Audio API»)' }),
+          },
+        ]),
     { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, '320', s) },
     { name: 'GDStudio', run: (s) => downloadViaGdStudio(videoId, '320', s) },
     { name: 'YT2Song', run: (s) => convertViaYt2Song(videoId, dummyTrack, '320', s) },
@@ -956,7 +1037,7 @@ export async function diagnoseMp3Backends(
   ];
 
   const controller = new AbortController();
-  const hardTimer = setTimeout(() => controller.abort(), 13_000);
+  const hardTimer = setTimeout(() => controller.abort(), 14_500);
   try {
     return await Promise.all(
       backends.map(async (b): Promise<Mp3BackendDiag> => {
