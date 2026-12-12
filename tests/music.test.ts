@@ -354,9 +354,9 @@ describe('Music search engine & parsers', () => {
     // Exact same-song mirror from Muzofond is attached to the primary YouTube result
     expect(deduped[0].meta?.mirrors?.map((m) => m.cacheKey)).toEqual(['mf:4']);
 
-    // selectDiverseCandidates prioritizes same-song mirrors before moving to other songs
+    // selectDiverseCandidates tries direct-MP3 same-song mirror (mf:4) BEFORE YouTube (yt:1)
     const failoverOrder = selectDiverseCandidates(deduped, 3);
-    expect(failoverOrder.map((t) => t.cacheKey)).toEqual(['yt:1', 'mf:4', 'sk:3']);
+    expect(failoverOrder.map((t) => t.cacheKey)).toEqual(['mf:4', 'yt:1', 'sk:3']);
   });
 
   it('cleans dash queries, enriches MP3 art from Deezer/iTunes, and finds reversed "You - kazumaiq"', async () => {

@@ -184,35 +184,41 @@ export function selectDiverseCandidates(
 ): TrackCandidate[] {
   if (tracks.length === 0) return [];
 
-  const picked: TrackCandidate[] = [tracks[0]];
-  const seenKeys = new Set<string>([tracks[0].cacheKey]);
-  const usedProviders = new Set<ProviderId>([tracks[0].provider]);
+  const picked: TrackCandidate[] = [];
+  const seenKeys = new Set<string>();
+  const usedProviders = new Set<ProviderId>();
 
-  // 1. Prioritize exact same-song mirrors from alternate providers first
-  for (const mirror of tracks[0].meta?.mirrors ?? []) {
-    if (picked.length >= maxCount) break;
-    if (!seenKeys.has(mirror.cacheKey)) {
-      picked.push(mirror);
-      seenKeys.add(mirror.cacheKey);
-      usedProviders.add(mirror.provider);
+  const add = (t: TrackCandidate) => {
+    if (picked.length >= maxCount || seenKeys.has(t.cacheKey)) return;
+    picked.push(t);
+    seenKeys.add(t.cacheKey);
+    usedProviders.add(t.provider);
+  };
+
+  // If top track is YouTube and we ALSO found an exact direct-MP3 mirror of the same song,
+  // try the 1-fetch direct MP3 mirror FIRST (instant ~300ms, saves 15+ subrequests)
+  const top = tracks[0];
+  const topMirrors = top.meta?.mirrors ?? [];
+  if (top.provider === 'youtube') {
+    for (const m of topMirrors) {
+      if (m.provider !== 'youtube') add(m);
     }
+    add(top);
+  } else {
+    add(top);
+    for (const m of topMirrors) add(m);
   }
 
   // 2. Pick highest-ranked tracks from remaining distinct providers
   for (let i = 1; i < tracks.length && picked.length < maxCount; i++) {
-    if (!usedProviders.has(tracks[i].provider) && !seenKeys.has(tracks[i].cacheKey)) {
-      picked.push(tracks[i]);
-      seenKeys.add(tracks[i].cacheKey);
-      usedProviders.add(tracks[i].provider);
+    if (!usedProviders.has(tracks[i].provider)) {
+      add(tracks[i]);
     }
   }
 
   // 3. Fill remaining slots with top overall tracks
   for (let i = 1; i < tracks.length && picked.length < maxCount; i++) {
-    if (!seenKeys.has(tracks[i].cacheKey)) {
-      picked.push(tracks[i]);
-      seenKeys.add(tracks[i].cacheKey);
-    }
+    add(tracks[i]);
   }
 
   return picked;
@@ -305,6 +311,10 @@ export async function searchAllProviders(
   const cleanedQuery = cleanSearchQuery(trimmed) || trimmed;
 
   const runBatch = async (q: string): Promise<TrackCandidate[]> => {
+    // Estimate subrequests: youtube uses 2, every other provider uses 1
+    const cost = activeProviders.reduce((sum, p) => sum + (p === 'youtube' ? 2 : 1), 0);
+    if (ctx.budget && !ctx.budget.spend(cost)) return [];
+
     const settled = await Promise.allSettled(
       activeProviders.map((provider) => searchSingleProvider(provider, q, ctx, 10))
     );
@@ -317,10 +327,11 @@ export async function searchAllProviders(
     return out;
   };
 
-  // Run audio providers AND official Deezer/iTunes metadata lookup in parallel
+  // Run audio providers AND official Deezer metadata lookup in parallel
+  const metaAllowed = !ctx.budget || ctx.budget.spend(2);
   const [rawCombined, meta] = await Promise.all([
     runBatch(cleanedQuery),
-    lookupCanonicalMetadata(cleanedQuery),
+    metaAllowed ? lookupCanonicalMetadata(cleanedQuery) : Promise.resolve({ best: null, items: [] }),
   ]);
 
   let combined = rawCombined;
@@ -329,10 +340,8 @@ export async function searchAllProviders(
     (t) => scoreTrackCandidate(t, cleanedQuery, activeProviders, meta.best) >= 95
   );
 
-  // If raw query found nothing (or only weak non-matching hits):
-  // 1) Retry with Deezer/iTunes canonical `Artist Title` if available
-  // 2) Otherwise if user typed `Title - Artist`, retry reversed `Artist Title`
-  if (!hasStrongHit || combined.length === 0) {
+  // Only retry with canonical/reversed query if we still have plenty of subrequest budget left for downloads
+  if ((!hasStrongHit || combined.length === 0) && (!ctx.budget || ctx.budget.remaining >= 20)) {
     let retryQuery: string | null = null;
     const origNorm = normalizeQuery(cleanedQuery);
 
@@ -383,7 +392,7 @@ export async function searchAllProviders(
 /**
  * Rescue cross-provider MP3 search when a selected candidate's primary host fails.
  * Simplifies multi-artist names (`OXBRIDGE, Maklsh` -> `OXBRIDGE`) and searches
- * alternate strict-MP3 providers (excluding the failed provider) for the exact same song.
+ * alternate strict-MP3 providers (excluding the failed provider) within subrequest budget.
  */
 export async function rescueSearchForCandidate(
   failedTrack: TrackCandidate,
@@ -391,12 +400,15 @@ export async function rescueSearchForCandidate(
   ctx: MusicSearchContext,
   excludeKeys: Set<string> = new Set()
 ): Promise<TrackCandidate[]> {
-  const primaryArtist = failedTrack.artist.split(/[,;&/]|(?:\s+(?:feat\.?|ft\.?|x)\s+)/i)[0]?.trim() || failedTrack.artist;
+  if (ctx.budget && ctx.budget.remaining < 6) return [];
+
+  const primaryArtist =
+    failedTrack.artist.split(/[,;&/]|(?:\s+(?:feat\.?|ft\.?|x)\s+)/i)[0]?.trim() ||
+    failedTrack.artist;
   const rescueQuery = cleanSearchQuery(`${primaryArtist} ${failedTrack.title}`);
   if (!rescueQuery) return [];
 
   const mp3BackupOrder: ProviderId[] = [
-    'youtube',
     'skysound',
     'muzofond',
     'drivemusic',
@@ -408,10 +420,17 @@ export async function rescueSearchForCandidate(
     'hitmotop',
   ];
 
-  // Include all enabled strict-MP3 providers + fallback direct MP3 sites, skipping the failed provider
-  const targets = mp3BackupOrder.filter(
-    (p) => p !== failedTrack.provider && (enabledProviders.includes(p) || p === 'youtube' || p === 'skysound' || p === 'muzofond' || p === 'drivemusic')
-  );
+  // Keep rescue strictly to 1-fetch direct MP3 sources (max 4 targets) so we never blow CF's 50 limit
+  const targets = mp3BackupOrder
+    .filter(
+      (p) =>
+        p !== failedTrack.provider &&
+        (enabledProviders.includes(p) || p === 'skysound' || p === 'muzofond' || p === 'drivemusic')
+    )
+    .slice(0, 4);
+
+  if (targets.length === 0) return [];
+  if (ctx.budget && !ctx.budget.spend(targets.length)) return [];
 
   const settled = await Promise.allSettled(
     targets.map((p) => searchSingleProvider(p, rescueQuery, ctx, 5))
@@ -442,7 +461,7 @@ export async function rescueSearchForCandidate(
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.track);
 
-  return selectDiverseCandidates(deduplicateTracks(ranked), 4);
+  return selectDiverseCandidates(deduplicateTracks(ranked), 3);
 }
 
 /**
@@ -456,7 +475,7 @@ async function fetchCoverThumbnail(
     const res = await fetchWithTimeout(
       coverUrl,
       { headers: { 'user-agent': BROWSER_USER_AGENT } },
-      3500
+      3000
     );
     if (!res.ok) return undefined;
     const len = Number.parseInt(res.headers.get('content-length') || '0', 10);
@@ -484,6 +503,12 @@ export async function downloadTrack(
   track: TrackCandidate,
   ctx: MusicSearchContext
 ): Promise<DownloadedAudio | null> {
+  // Reserve subrequest budget for non-YouTube downloads (YouTube manages its own wave budget)
+  if (track.provider !== 'youtube' && ctx.budget) {
+    const needed = track.provider === 'soundcloud' ? 3 : 1;
+    if (!ctx.budget.spend(needed)) return null;
+  }
+
   const audioPromise = (async (): Promise<DownloadedAudio | null> => {
     switch (track.provider) {
       case 'youtube':
@@ -513,9 +538,10 @@ export async function downloadTrack(
     }
   })();
 
+  const allowCover = !ctx.budget || ctx.budget.spend(1);
   const [audio, thumbnail] = await Promise.all([
     audioPromise,
-    fetchCoverThumbnail(track.coverUrl),
+    allowCover ? fetchCoverThumbnail(track.coverUrl) : Promise.resolve(undefined),
   ]);
 
   if (!audio) return null;

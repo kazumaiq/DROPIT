@@ -71,14 +71,14 @@ async function scanHtmlForClientId(pageUrl: string): Promise<string | null> {
       scriptUrls.push(match[1]);
     }
 
-    // Fetch last 10 bundles in parallel (client_id lives near the end of SoundCloud's asset list)
-    const targets = scriptUrls.reverse().slice(0, 10);
+    // Fetch last 4 bundles in parallel (stays lean inside CF's 50-subrequest limit)
+    const targets = scriptUrls.reverse().slice(0, 4);
     const settled = await Promise.allSettled(
       targets.map(async (url) => {
         const jsRes = await fetchWithTimeout(
           url,
           { headers: { 'user-agent': BROWSER_USER_AGENT } },
-          3500
+          3000
         );
         if (!jsRes.ok) return null;
         const body = await jsRes.text();
@@ -99,15 +99,11 @@ async function scanHtmlForClientId(pageUrl: string): Promise<string | null> {
 }
 
 /**
- * Extracts a live anonymous SoundCloud web `client_id` from SoundCloud desktop/mobile JS bundles.
+ * Extracts a live anonymous SoundCloud web `client_id` from SoundCloud JS bundles.
  */
 export async function discoverSoundCloudClientId(): Promise<string | null> {
   const fromDesktop = await scanHtmlForClientId('https://soundcloud.com/');
   if (fromDesktop) return fromDesktop;
-
-  const fromMobile = await scanHtmlForClientId('https://m.soundcloud.com/');
-  if (fromMobile) return fromMobile;
-
   return SC_FALLBACK_CLIENT_IDS[0];
 }
 
@@ -118,6 +114,9 @@ export async function getSoundCloudClientId(
   if (!forceRefresh) {
     const cached = await ctx.getKv(SC_CLIENT_ID_KV_KEY);
     if (cached) return cached;
+    // Use fallback client_id on first cold search to avoid burning 5+ subrequests;
+    // if SoundCloud returns 401/403, caller triggers forceRefresh=true automatically.
+    return SC_FALLBACK_CLIENT_IDS[0];
   }
 
   const fresh = await discoverSoundCloudClientId();

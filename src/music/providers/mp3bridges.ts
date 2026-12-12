@@ -158,21 +158,7 @@ export async function downloadViaGdStudio(
       accept: 'application/json, text/javascript, */*; q=0.01',
     };
 
-    let serverTime = String(Math.floor(Date.now() / 1000));
-    try {
-      const tRes = await fetchWithTimeout(
-        `https://${GDSTUDIO_HOST}/time`,
-        { headers: baseHeaders, signal },
-        2500
-      );
-      if (tRes.ok) {
-        const txt = (await tRes.text()).trim();
-        if (/^\d{9,12}$/.test(txt)) serverTime = txt;
-      }
-    } catch {
-      // Use local unix timestamp fallback
-    }
-
+    const serverTime = String(Math.floor(Date.now() / 1000));
     const encodedId = encodeURIComponent(videoId)
       .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     const sig = makeGdStudioSign(encodedId, serverTime);

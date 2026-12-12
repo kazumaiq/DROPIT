@@ -68,30 +68,27 @@ export function parseDriveMusicHtml(
 }
 
 export async function searchDriveMusic(query: string, limit = 15): Promise<TrackCandidate[]> {
-  for (const base of DRIVEMUSIC_MIRRORS) {
-    try {
-      const searchUrl = `${base}/?do=search&subaction=search&story=${encodeURIComponent(query)}`;
-      const res = await fetchWithTimeout(
-        searchUrl,
-        {
-          headers: {
-            'user-agent': BROWSER_USER_AGENT,
-            accept: 'text/html,application/xhtml+xml',
-            'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
-            referer: `${base}/`,
-          },
+  const base = DRIVEMUSIC_MIRRORS[0];
+  try {
+    const searchUrl = `${base}/?do=search&subaction=search&story=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(
+      searchUrl,
+      {
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'text/html,application/xhtml+xml',
+          'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
+          referer: `${base}/`,
         },
-        4500
-      );
-      if (!res.ok) continue;
-      const html = await res.text();
-      const tracks = parseDriveMusicHtml(html, base, limit);
-      if (tracks.length > 0) return tracks;
-    } catch {
-      // Try next mirror
-    }
+      },
+      3500
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseDriveMusicHtml(html, base, limit);
+  } catch {
+    return [];
   }
-  return [];
 }
 
 export async function downloadDriveMusicTrack(

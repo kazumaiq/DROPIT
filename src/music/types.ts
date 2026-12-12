@@ -56,12 +56,37 @@ export interface ProviderHealthResult {
   error?: string;
 }
 
+/**
+ * Tracks external `fetch()` calls per Worker invocation so we never hit
+ * Cloudflare Workers Free Tier's 50-subrequest wall and always keep room
+ * for Telegram `sendAudio` / `editMessageText` calls.
+ */
+export class SubrequestBudget {
+  private used = 0;
+  constructor(public readonly maxFetches = 38) {}
+
+  get remaining(): number {
+    return Math.max(0, this.maxFetches - this.used);
+  }
+
+  canSpend(count = 1): boolean {
+    return this.used + count <= this.maxFetches;
+  }
+
+  spend(count = 1): boolean {
+    if (!this.canSpend(count)) return false;
+    this.used += count;
+    return true;
+  }
+}
+
 export interface MusicSearchContext {
   getKv: (key: string) => Promise<string | null>;
   setKv: (key: string, value: string, ttlSec: number) => Promise<void>;
   deleteKv: (key: string) => Promise<void>;
   quality: AudioQuality;
   customApiUrl?: string;
+  budget?: SubrequestBudget;
 }
 
 export const BROWSER_USER_AGENT =

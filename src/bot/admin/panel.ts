@@ -1183,7 +1183,7 @@ export async function handleAdminCallback(params: {
   }
 
   if (data === 'adm:src:dl_test') {
-    await api.answerCallbackQuery(cb.id, { text: 'Тестирую 10 MP3-серверов (до 9с)…' });
+    await api.answerCallbackQuery(cb.id, { text: 'Тестирую 6 MP3-серверов (до 8с)…' });
     const musicCtx = buildMusicContext(repo, settings, 'auto');
     const results = await diagnoseMp3Backends('ykF-c68qTaI', musicCtx);
     const lines = results

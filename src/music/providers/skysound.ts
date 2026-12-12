@@ -51,30 +51,24 @@ export function parseSkySoundHtml(html: string, limit = 15): TrackCandidate[] {
 }
 
 export async function searchSkySound(query: string, limit = 15): Promise<TrackCandidate[]> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await fetchWithTimeout(
-        SKYSOUND_SEARCH_URL + encodeURIComponent(query),
-        {
-          headers: {
-            'user-agent': BROWSER_USER_AGENT,
-            accept: 'text/html,application/xhtml+xml',
-            'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
-          },
+  try {
+    const res = await fetchWithTimeout(
+      SKYSOUND_SEARCH_URL + encodeURIComponent(query),
+      {
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'text/html,application/xhtml+xml',
+          'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
         },
-        4500
-      );
-      if (res.status >= 500) {
-        continue;
-      }
-      if (!res.ok) return [];
-      const html = await res.text();
-      return parseSkySoundHtml(html, limit);
-    } catch {
-      // Retry once on transient timeout/504
-    }
+      },
+      3500
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseSkySoundHtml(html, limit);
+  } catch {
+    return [];
   }
-  return [];
 }
 
 export async function downloadDirectMp3(

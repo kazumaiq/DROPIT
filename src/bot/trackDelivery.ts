@@ -6,7 +6,11 @@ import {
   selectDiverseCandidates,
 } from '../music/engine';
 import { fetchLyrics } from '../music/lyrics';
-import type { MusicSearchContext, TrackCandidate } from '../music/types';
+import {
+  SubrequestBudget,
+  type MusicSearchContext,
+  type TrackCandidate,
+} from '../music/types';
 import type { TelegramApi } from '../telegram/api';
 import { sanitizeFilename } from '../telegram/helpers';
 import type {
@@ -43,7 +47,8 @@ export interface DeliveryContext {
 export function buildMusicContext(
   repo: Repository,
   settings: BotSettings,
-  quality: AudioQuality
+  quality: AudioQuality,
+  maxFetches = 36
 ): MusicSearchContext {
   return {
     getKv: (k) => repo.getKv(k),
@@ -51,6 +56,7 @@ export function buildMusicContext(
     deleteKv: (k) => repo.deleteKv(k),
     quality,
     customApiUrl: settings.customAudioApiUrl,
+    budget: new SubrequestBudget(maxFetches),
   };
 }
 
@@ -155,7 +161,8 @@ async function downloadAndSendCandidate(
   ctx: DeliveryContext,
   candidate: TrackCandidate,
   query: string,
-  sessionId?: string
+  sessionId?: string,
+  sharedMusicCtx?: MusicSearchContext
 ): Promise<boolean> {
   // Check exact cacheKey hit first (skip legacy M4A entries so delivery stays strictly MP3)
   const cached = await ctx.repo.getCachedTrackByKey(candidate.cacheKey);
@@ -168,7 +175,8 @@ async function downloadAndSendCandidate(
     }
   }
 
-  const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
+  const musicCtx =
+    sharedMusicCtx ?? buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
   const downloaded = await downloadTrack(candidate, musicCtx);
   if (!downloaded) return false;
   // Strictly enforce MP3 output when not explicitly using optional M4A JioSaavn source
@@ -325,22 +333,21 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       text: formatSearchingStatus(`${results[0].artist} — ${results[0].title}`, ctx.settings, 'download'),
     });
 
-    // Resilient cross-provider MP3 download waterfall (strict 21s budget well under CF's 30s waitUntil limit)
+    // Resilient cross-provider MP3 download waterfall (strict 21s + 36-subrequest budget)
     const deadline = Date.now() + 21_000;
     const candidates = selectDiverseCandidates(results, 6);
     const triedKeys = new Set<string>();
     let ytFailedCount = 0;
 
     for (let i = 0; i < candidates.length; i++) {
-      if (Date.now() > deadline) break;
+      if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
       const cand = candidates[i];
-      // Don't burn another 14s on a second YouTube track if YouTube already failed and time is tight
-      if (cand.provider === 'youtube' && ytFailedCount >= 1 && Date.now() > deadline - 8_000) {
+      if (cand.provider === 'youtube' && ytFailedCount >= 1) {
         continue;
       }
       triedKeys.add(cand.cacheKey);
       try {
-        const sent = await downloadAndSendCandidate(ctx, cand, query, sessionId);
+        const sent = await downloadAndSendCandidate(ctx, cand, query, sessionId, musicCtx);
         if (sent) {
           if (shouldAutoDeleteStatus(ctx)) {
             await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
@@ -358,8 +365,8 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       }
     }
 
-    // Relentless rescue search if we still have time left in Worker budget
-    if (Date.now() < deadline - 2_500) {
+    // Relentless rescue search if we still have time & subrequest budget left
+    if (Date.now() < deadline - 2_500 && (!musicCtx.budget || musicCtx.budget.remaining >= 6)) {
       const rescueCandidates = await rescueSearchForCandidate(
         results[0],
         ctx.settings.enabledProviders,
@@ -367,9 +374,9 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
         triedKeys
       );
       for (const rescue of rescueCandidates.slice(0, 3)) {
-        if (Date.now() > deadline) break;
+        if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
         try {
-          const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId);
+          const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId, musicCtx);
           if (sent) {
             if (shouldAutoDeleteStatus(ctx)) {
               await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
@@ -476,7 +483,7 @@ export async function openSearchPicker(ctx: DeliveryContext, query: string): Pro
 
 /**
  * Delivers a specific candidate chosen from a search session picker.
- * Tries primary candidate -> same-song mirrors -> cross-provider rescue MP3 search under a 21s budget.
+ * Tries primary candidate -> same-song mirrors -> cross-provider rescue MP3 search under a 21s & 36-subrequest budget.
  */
 export async function deliverSessionTrack(
   ctx: DeliveryContext,
@@ -497,14 +504,21 @@ export async function deliverSessionTrack(
   });
 
   const deadline = Date.now() + 21_000;
+  const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
 
   try {
-    const attempts = [candidate, ...(candidate.meta?.mirrors ?? [])];
+    const mirrors = candidate.meta?.mirrors ?? [];
+    // If user clicked a YouTube entry that has a direct-MP3 mirror, try the direct MP3 mirror first!
+    const attempts =
+      candidate.provider === 'youtube'
+        ? [...mirrors.filter((m) => m.provider !== 'youtube'), candidate]
+        : [candidate, ...mirrors];
+
     const triedKeys = new Set<string>();
     for (const attempt of attempts) {
-      if (Date.now() > deadline) break;
+      if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
       triedKeys.add(attempt.cacheKey);
-      const ok = await downloadAndSendCandidate(ctx, attempt, session.query, sessionId);
+      const ok = await downloadAndSendCandidate(ctx, attempt, session.query, sessionId, musicCtx);
       if (ok) {
         if (shouldAutoDeleteStatus(ctx)) {
           await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);
@@ -514,8 +528,7 @@ export async function deliverSessionTrack(
     }
 
     // Primary + mirrors failed -> relentlessly search alternate MP3 providers within remaining budget
-    if (Date.now() < deadline - 2_500) {
-      const musicCtx = buildMusicContext(ctx.repo, ctx.settings, ctx.user.preferred_quality);
+    if (Date.now() < deadline - 2_500 && (!musicCtx.budget || musicCtx.budget.remaining >= 6)) {
       const rescueCandidates = await rescueSearchForCandidate(
         candidate,
         ctx.settings.enabledProviders,
@@ -523,8 +536,8 @@ export async function deliverSessionTrack(
         triedKeys
       );
       for (const rescue of rescueCandidates.slice(0, 3)) {
-        if (Date.now() > deadline) break;
-        const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId);
+        if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
+        const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId, musicCtx);
         if (ok) {
           if (shouldAutoDeleteStatus(ctx)) {
             await ctx.api.deleteMessage(ctx.chatId, statusMsg.message_id);

@@ -56,7 +56,6 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = {
   rateLimitSeconds: 2,
   footerText: '<a href="https://t.me/kazumaiqq">@kazumaiqq</a>',
   enabledProviders: [
-    'youtube',
     'skysound',
     'muzofond',
     'drivemusic',
@@ -65,6 +64,7 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = {
     'muzmo',
     'soundcloud',
     'audius',
+    'youtube',
   ],
   customAudioApiUrl: '',
   autoDeleteSearching: true,

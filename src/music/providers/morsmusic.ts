@@ -72,29 +72,26 @@ export function parseMorsMusicHtml(
 }
 
 export async function searchMorsMusic(query: string, limit = 15): Promise<TrackCandidate[]> {
-  for (const base of MORSMUSIC_MIRRORS) {
-    try {
-      const res = await fetchWithTimeout(
-        `${base}/search/${encodeURIComponent(query)}`,
-        {
-          headers: {
-            'user-agent': BROWSER_USER_AGENT,
-            accept: 'text/html,application/xhtml+xml',
-            'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
-            referer: `${base}/`,
-          },
+  const base = MORSMUSIC_MIRRORS[0];
+  try {
+    const res = await fetchWithTimeout(
+      `${base}/search/${encodeURIComponent(query)}`,
+      {
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'text/html,application/xhtml+xml',
+          'accept-language': 'ru-RU,ru;q=0.9,en-US;q=0.8',
+          referer: `${base}/`,
         },
-        4500
-      );
-      if (!res.ok) continue;
-      const html = await res.text();
-      const tracks = parseMorsMusicHtml(html, base, limit);
-      if (tracks.length > 0) return tracks;
-    } catch {
-      // Try next mirror
-    }
+      },
+      3500
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseMorsMusicHtml(html, base, limit);
+  } catch {
+    return [];
   }
-  return [];
 }
 
 export async function downloadMorsMusicTrack(

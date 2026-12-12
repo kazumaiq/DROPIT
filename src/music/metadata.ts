@@ -104,12 +104,10 @@ export async function lookupCanonicalMetadata(
   const cleaned = cleanSearchQuery(query);
   if (!cleaned || cleaned.length < 2) return { best: null, items: [] };
 
-  const [dz, it] = await Promise.all([
-    fetchDeezerMetadata(cleaned),
-    fetchItunesMetadata(cleaned),
-  ]);
-
-  const all = [...dz, ...it];
+  let all = await fetchDeezerMetadata(cleaned);
+  if (all.length === 0) {
+    all = await fetchItunesMetadata(cleaned);
+  }
   if (all.length === 0) return { best: null, items: [] };
 
   const qTokens = normalizeQuery(cleaned)

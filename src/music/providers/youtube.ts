@@ -20,7 +20,6 @@ const YT_VIDEOS_PARAMS = 'EgIQAfABAQ==';
 
 // SaveTube AES-128-CBC key (standard public key used by savetube.vip / y2mate.net.co)
 const SAVETUBE_KEY_HEX = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
-const SAVENOW_PUBLIC_KEY = 'dfcb6d76f2f6a9894gjkege8a4ab232222';
 
 const YOUTUBE_URL_RE =
   /(?:youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|embed\/)|youtu\.be\/|music\.youtube\.com\/watch\?[^\s]*v=)([a-zA-Z0-9_-]{11})/i;
@@ -844,282 +843,10 @@ async function convertViaCnvMp3(
   }
 }
 
-/** 5. hub.convert1s.com (MediaYTMP3) — 320kbps MP3 async job */
-async function convertViaConvert1s(
-  videoId: string,
-  bitrate: string,
-  signal: AbortSignal
-): Promise<ConverterOutcome> {
-  try {
-    const baseHeaders = {
-      'user-agent': BROWSER_USER_AGENT,
-      accept: 'application/json',
-      origin: 'https://media.ytmp3.gg',
-      referer: 'https://media.ytmp3.gg/',
-    };
-
-    const initRes = await fetchWithTimeout(
-      'https://hub.convert1s.com/api/download',
-      {
-        method: 'POST',
-        signal,
-        headers: { ...baseHeaders, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          os: 'windows',
-          output: { type: 'audio', format: 'mp3' },
-          audio: { bitrate: `${bitrate}k` },
-        }),
-      },
-      3500
-    );
-    if (!initRes.ok) return { audio: null, reason: `HTTP ${initRes.status}` };
-    const init = (await initRes.json()) as { statusUrl?: string; downloadUrl?: string };
-
-    let dlUrl = init.downloadUrl || '';
-    if (!dlUrl && init.statusUrl) {
-      for (let i = 0; i < 2; i++) {
-        await sleep(1100, signal);
-        if (signal.aborted) return { audio: null, reason: 'timeout' };
-        const stRes = await fetchWithTimeout(init.statusUrl, { headers: baseHeaders, signal }, 3000);
-        if (!stRes.ok) return { audio: null, reason: `poll HTTP ${stRes.status}` };
-        const st = (await stRes.json()) as { status?: string; downloadUrl?: string };
-        if (st.status === 'completed' && st.downloadUrl) {
-          dlUrl = st.downloadUrl;
-          break;
-        }
-        if (st.status === 'failed' || st.status === 'error' || st.status === 'blocked') {
-          return { audio: null, reason: st.status };
-        }
-      }
-    }
-    if (!dlUrl) return { audio: null, reason: 'not ready' };
-
-    const bytes = await fetchStrictMp3Bytes(
-      dlUrl,
-      { referer: 'https://media.ytmp3.gg/' },
-      signal,
-      5000
-    );
-    return bytes
-      ? { audio: makeMp3Result(bytes, `MP3 ${bitrate}k`) }
-      : { audio: null, reason: 'invalid mp3' };
-  } catch (err) {
-    return { audio: null, reason: err instanceof Error ? err.message.slice(0, 40) : 'err' };
-  }
-}
-
-/** 6. api.ezsrv.net (GMPion) — attest + 320kbps MP3 convert */
-async function convertViaGmpion(
-  videoId: string,
-  bitrate: string,
-  signal: AbortSignal
-): Promise<ConverterOutcome> {
-  try {
-    const baseHeaders = {
-      'user-agent': BROWSER_USER_AGENT,
-      accept: '*/*',
-      origin: 'https://gmpion.pl',
-      referer: 'https://gmpion.pl/',
-    };
-    const jsonHeaders = { ...baseHeaders, 'content-type': 'application/json' };
-
-    const attestRes = await fetchWithTimeout(
-      'https://api.ezsrv.net/api/attest',
-      { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ token: '' }), signal },
-      3000
-    );
-    if (!attestRes.ok) return { audio: null, reason: `attest HTTP ${attestRes.status}` };
-    const attest = (await attestRes.json()) as { token?: string };
-
-    const convRes = await fetchWithTimeout(
-      'https://api.ezsrv.net/api/convert',
-      {
-        method: 'POST',
-        headers: jsonHeaders,
-        signal,
-        body: JSON.stringify({
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          format: 'mp3',
-          quality: Number.parseInt(bitrate, 10) || 320,
-          captchaToken: attest.token || '',
-        }),
-      },
-      3500
-    );
-    if (!convRes.ok) return { audio: null, reason: `conv HTTP ${convRes.status}` };
-    const conv = (await convRes.json()) as { jobId?: string; downloadUrl?: string };
-
-    let dlUrl = conv.downloadUrl || '';
-    if (!dlUrl && conv.jobId) {
-      for (let i = 0; i < 2; i++) {
-        await sleep(1200, signal);
-        if (signal.aborted) return { audio: null, reason: 'timeout' };
-        const stRes = await fetchWithTimeout(
-          `https://api.ezsrv.net/api/convert/status?jobId=${encodeURIComponent(conv.jobId)}`,
-          { headers: baseHeaders, signal },
-          3000
-        );
-        if (!stRes.ok) return { audio: null, reason: `poll HTTP ${stRes.status}` };
-        const st = (await stRes.json()) as { status?: string; downloadUrl?: string };
-        if (st.status === 'done' && st.downloadUrl) {
-          dlUrl = st.downloadUrl;
-          break;
-        }
-        if (st.status === 'failed' || st.status === 'error' || st.status === 'blocked') {
-          return { audio: null, reason: st.status };
-        }
-      }
-    }
-    if (!dlUrl) return { audio: null, reason: 'not ready' };
-
-    const bytes = await fetchStrictMp3Bytes(
-      dlUrl,
-      { referer: 'https://gmpion.pl/' },
-      signal,
-      5000
-    );
-    return bytes
-      ? { audio: makeMp3Result(bytes, `MP3 ${bitrate}k`) }
-      : { audio: null, reason: 'invalid mp3' };
-  } catch (err) {
-    return { audio: null, reason: err instanceof Error ? err.message.slice(0, 40) : 'err' };
-  }
-}
-
-/** 7. p.savenow.to (Y2Mate.yt / 4KDownload) — MP3 converter */
-async function convertViaSaveNow(
-  videoId: string,
-  signal: AbortSignal
-): Promise<ConverterOutcome> {
-  try {
-    const headers = {
-      'user-agent': BROWSER_USER_AGENT,
-      origin: 'https://y2mate.yt',
-      referer: 'https://y2mate.yt/en/',
-    };
-    const apiUrl = new URL('https://p.savenow.to/api/v2/download');
-    apiUrl.searchParams.set('format', 'mp3');
-    apiUrl.searchParams.set('url', `https://www.youtube.com/watch?v=${videoId}`);
-    apiUrl.searchParams.set('apikey', SAVENOW_PUBLIC_KEY);
-
-    const initRes = await fetchWithTimeout(apiUrl.toString(), { headers, signal }, 3500);
-    if (!initRes.ok) return { audio: null, reason: `HTTP ${initRes.status}` };
-    const init = (await initRes.json()) as {
-      success?: boolean;
-      id?: string;
-      progress_url?: string;
-      download_url?: string;
-    };
-
-    let dlUrl = init.download_url || '';
-    const pollUrl =
-      init.progress_url ||
-      (init.id ? `https://p.savenow.to/api/progress?id=${encodeURIComponent(init.id)}` : '');
-
-    if (!dlUrl && pollUrl) {
-      for (let i = 0; i < 2; i++) {
-        await sleep(1200, signal);
-        if (signal.aborted) return { audio: null, reason: 'timeout' };
-        const stRes = await fetchWithTimeout(pollUrl, { headers, signal }, 3000);
-        if (!stRes.ok) return { audio: null, reason: `poll HTTP ${stRes.status}` };
-        const st = (await stRes.json()) as {
-          success?: number | boolean;
-          download_url?: string;
-          error?: string;
-        };
-        if (st.download_url) {
-          dlUrl = st.download_url;
-          break;
-        }
-        if (st.success === false || st.error) return { audio: null, reason: st.error || 'failed' };
-      }
-    }
-    if (!dlUrl) return { audio: null, reason: 'not ready' };
-
-    const bytes = await fetchStrictMp3Bytes(dlUrl, {}, signal, 5000);
-    return bytes ? { audio: makeMp3Result(bytes, 'MP3') } : { audio: null, reason: 'invalid mp3' };
-  } catch (err) {
-    return { audio: null, reason: err instanceof Error ? err.message.slice(0, 40) : 'err' };
-  }
-}
-
-/** 8. api.ytmp3.tube (Y2Meta.nu) — widget token + 320kbps MP3 */
-async function convertViaYtmp3Tube(
-  videoId: string,
-  bitrate: string,
-  signal: AbortSignal
-): Promise<ConverterOutcome> {
-  try {
-    const widgetUrl = `https://api.ytmp3.tube/widgetplus/1?url=${encodeURIComponent(
-      `https://www.youtube.com/watch?v=${videoId}`
-    )}&title=Music`;
-    const wRes = await fetchWithTimeout(
-      widgetUrl,
-      { headers: { 'user-agent': BROWSER_USER_AGENT, referer: 'https://y2meta.nu/' }, signal },
-      3500
-    );
-    if (!wRes.ok) return { audio: null, reason: `widget HTTP ${wRes.status}` };
-    const html = await wRes.text();
-    const m = html.match(/<script[^>]*id="widget-data"[^>]*>([\s\S]*?)<\/script>/i);
-    if (!m) return { audio: null, reason: 'no widget-data' };
-    const wd = JSON.parse(m[1]) as {
-      videoId?: string;
-      token?: string;
-      timestamp?: string | number;
-      encryptedVideoId?: string;
-    };
-    if (!wd.token || !wd.timestamp || !wd.encryptedVideoId) {
-      return { audio: null, reason: 'incomplete token' };
-    }
-
-    const body = JSON.stringify({
-      id: wd.videoId || videoId,
-      audioBitrate: bitrate,
-      token: wd.token,
-      timestamp: wd.timestamp,
-      secretToken: wd.encryptedVideoId,
-    });
-    const postHeaders = {
-      'user-agent': BROWSER_USER_AGENT,
-      'content-type': 'application/json',
-      origin: 'https://api.ytmp3.tube',
-      referer: 'https://api.ytmp3.tube/widgetplus/1',
-    };
-
-    for (let i = 0; i < 2; i++) {
-      if (signal.aborted) return { audio: null, reason: 'timeout' };
-      const cRes = await fetchWithTimeout(
-        'https://api.ytmp3.tube/api/download/mp3',
-        { method: 'POST', headers: postHeaders, body, signal },
-        4000
-      );
-      if (!cRes.ok) return { audio: null, reason: `conv HTTP ${cRes.status}` };
-      const cJson = (await cRes.json()) as { status?: string; link?: string };
-      if (cJson.status === 'fail') return { audio: null, reason: 'convert fail' };
-      if (cJson.status === 'ok' && cJson.link) {
-        const bytes = await fetchStrictMp3Bytes(
-          cJson.link,
-          { referer: 'https://api.ytmp3.tube/' },
-          signal,
-          5000
-        );
-        return bytes
-          ? { audio: makeMp3Result(bytes, `MP3 ${bitrate}k`) }
-          : { audio: null, reason: 'invalid mp3' };
-      }
-      await sleep(1100, signal);
-    }
-    return { audio: null, reason: 'not ready' };
-  } catch (err) {
-    return { audio: null, reason: err instanceof Error ? err.message.slice(0, 40) : 'err' };
-  }
-}
-
 /**
  * Downloads ANY YouTube / YouTube Music track as STRICT MP3 (audio/mpeg) using
- * 2 fast abortable parallel waves (7s each = max 14s total, guaranteed well inside
- * Cloudflare Workers' 30s execution limit and 50-subrequest budget).
+ * 2 lean abortable waves of 3 backends each (~7 fetches + ~9 fetches = max 16 subrequests),
+ * strictly guarded by `ctx.budget` so Cloudflare Workers never hits the 50-subrequest limit.
  */
 export async function downloadYouTubeTrack(
   track: TrackCandidate,
@@ -1129,36 +856,39 @@ export async function downloadYouTubeTrack(
   const videoId = track.externalId;
   const bitrate = preferredQuality === 'sd' ? '128' : '320';
   const titleHint = `${track.artist} - ${track.title}`;
+  const budget = ctx?.budget;
 
-  // Wave 1 (max 7.0s): 5 completely diverse, fastest zero-poll MP3 ecosystems
-  const wave1 = await raceAbortableWave(
-    [
-      { name: 'odesli', run: (s) => downloadViaOdesliBridge(videoId, ctx, s) },
-      { name: 'gdstudio', run: (s) => downloadViaGdStudio(videoId, bitrate, s) },
-      { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, bitrate, s) },
-      { name: 'savetube', run: (s) => convertViaSaveTube(videoId, s) },
-      { name: 'yt2song', run: (s) => convertViaYt2Song(videoId, track, bitrate, s) },
-    ],
-    7000
-  );
-  if (wave1) return wave1;
+  // Wave 1 (max 6.5s, ~7 fetches): 3 fastest low-subrequest MP3 backends
+  if (!budget || budget.spend(8)) {
+    const wave1 = await raceAbortableWave(
+      [
+        { name: 'gdstudio', run: (s) => downloadViaGdStudio(videoId, bitrate, s) },
+        { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, bitrate, s) },
+        { name: 'yt2song', run: (s) => convertViaYt2Song(videoId, track, bitrate, s) },
+      ],
+      6500
+    );
+    if (wave1) return wave1;
+  }
 
-  // Wave 2 (max 7.0s): 5 additional independent MP3 backends
-  return raceAbortableWave(
-    [
-      { name: 'cnvmp3', run: (s) => convertViaCnvMp3(videoId, titleHint, preferredQuality, s) },
-      { name: 'convert1s', run: (s) => convertViaConvert1s(videoId, bitrate, s) },
-      { name: 'gmpion', run: (s) => convertViaGmpion(videoId, bitrate, s) },
-      { name: 'savenow', run: (s) => convertViaSaveNow(videoId, s) },
-      { name: 'ytmp3.tube', run: (s) => convertViaYtmp3Tube(videoId, bitrate, s) },
-    ],
-    7000
-  );
+  // Wave 2 (max 6.5s, ~9 fetches): 3 independent fallback MP3 backends
+  if (!budget || budget.spend(10)) {
+    return raceAbortableWave(
+      [
+        { name: 'odesli', run: (s) => downloadViaOdesliBridge(videoId, ctx, s) },
+        { name: 'savetube', run: (s) => convertViaSaveTube(videoId, s) },
+        { name: 'cnvmp3', run: (s) => convertViaCnvMp3(videoId, titleHint, preferredQuality, s) },
+      ],
+      6500
+    );
+  }
+
+  return null;
 }
 
 /**
  * Live per-backend MP3 download diagnostic executed right on Cloudflare Workers
- * from `/admin -> Источники и кэш -> Тест MP3 загрузки`.
+ * from `/admin -> Источники и кэш -> Тест MP3 загрузки` (~17 subrequests total).
  */
 export async function diagnoseMp3Backends(
   videoId = 'ykF-c68qTaI',
@@ -1178,20 +908,16 @@ export async function diagnoseMp3Backends(
   };
 
   const backends: Array<{ name: string; run: (s: AbortSignal) => Promise<ConverterOutcome> }> = [
-    { name: 'Odesli->Spotify/SC', run: (s) => downloadViaOdesliBridge(videoId, ctx, s) },
     { name: 'GDStudio', run: (s) => downloadViaGdStudio(videoId, '320', s) },
     { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, '320', s) },
-    { name: 'SaveTube', run: (s) => convertViaSaveTube(videoId, s) },
     { name: 'YT2Song', run: (s) => convertViaYt2Song(videoId, dummyTrack, '320', s) },
+    { name: 'Odesli->Spotify/SC', run: (s) => downloadViaOdesliBridge(videoId, ctx, s) },
+    { name: 'SaveTube', run: (s) => convertViaSaveTube(videoId, s) },
     { name: 'CnvMP3', run: (s) => convertViaCnvMp3(videoId, 'OXBRIDGE - LOQO', 'auto', s) },
-    { name: 'Convert1s', run: (s) => convertViaConvert1s(videoId, '320', s) },
-    { name: 'GMPion', run: (s) => convertViaGmpion(videoId, '320', s) },
-    { name: 'SaveNow', run: (s) => convertViaSaveNow(videoId, s) },
-    { name: 'YTMP3.tube', run: (s) => convertViaYtmp3Tube(videoId, '320', s) },
   ];
 
   const controller = new AbortController();
-  const hardTimer = setTimeout(() => controller.abort(), 9000);
+  const hardTimer = setTimeout(() => controller.abort(), 8500);
   try {
     return await Promise.all(
       backends.map(async (b): Promise<Mp3BackendDiag> => {
