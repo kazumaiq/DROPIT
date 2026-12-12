@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { normalizeQuery } from '../src/db/repository';
 import {
   deduplicateTracks,
+  isRelevantTrackMatch,
   rescueSearchForCandidate,
   scoreTrackCandidate,
   searchAllProviders,
@@ -711,5 +713,50 @@ https://cdn.example.com/seg2.mp3
     expect(won).not.toBeNull();
     expect(won!.ext).toBe('mp3');
     expect(loserAborted).toBe(true);
+  });
+
+  it('folds stylized phonk names and rejects wrong-artist/unrelated tracks', () => {
+    expect(normalizeQuery('FRØZENF!RE - THE LAST ECLIPSE')).toBe('frozenfire the last eclipse');
+    expect(normalizeQuery('A$AP Rocky — Лёд')).toBe('asap rocky лед');
+
+    // Must reject unrelated / wrong-artist results
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'The Anix', title: 'Nothing Lasts Forever' },
+        'FRØZENF!RE - THE LAST ECLIPSE'
+      )
+    ).toBe(false);
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'James Horner', title: 'Scorched Earth' },
+        'deaf dude - SCORCHED EARTH'
+      )
+    ).toBe(false);
+
+    // Must accept exact & stylized & reversed matches
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'FRØZENF!RE', title: 'THE LAST ECLIPSE 2' },
+        'FRØZENF!RE - THE LAST ECLIPSE'
+      )
+    ).toBe(true);
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'FROZENFIRE', title: 'The Last Eclipse' },
+        'FRØZENF!RE - THE LAST ECLIPSE'
+      )
+    ).toBe(true);
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'deaf dude', title: 'SCORCHED EARTH' },
+        'deaf dude - SCORCHED EARTH'
+      )
+    ).toBe(true);
+    expect(
+      isRelevantTrackMatch(
+        { artist: 'deaf dude', title: 'SCORCHED EARTH' },
+        'SCORCHED EARTH - deaf dude'
+      )
+    ).toBe(true);
   });
 });

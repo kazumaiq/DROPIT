@@ -255,12 +255,14 @@ async function searchYouTubeMusicApi(query: string, limit = 10): Promise<TrackCa
           'user-agent': BROWSER_USER_AGENT,
           origin: 'https://music.youtube.com',
           referer: 'https://music.youtube.com/',
+          'x-youtube-client-name': '67',
+          'x-youtube-client-version': '1.20250601.00.00',
         },
         body: JSON.stringify({
           context: {
             client: {
               clientName: 'WEB_REMIX',
-              clientVersion: '1.20240724.00.00',
+              clientVersion: '1.20250601.00.00',
               hl: 'en',
               gl: 'US',
             },
@@ -279,7 +281,7 @@ async function searchYouTubeMusicApi(query: string, limit = 10): Promise<TrackCa
   }
 }
 
-async function searchYouTubeWebApi(query: string, limit = 8): Promise<TrackCandidate[]> {
+async function searchYouTubeWebApi(query: string, limit = 10): Promise<TrackCandidate[]> {
   try {
     const res = await fetchWithTimeout(
       YT_SEARCH_URL,
@@ -290,6 +292,8 @@ async function searchYouTubeWebApi(query: string, limit = 8): Promise<TrackCandi
           'user-agent': BROWSER_USER_AGENT,
           origin: 'https://www.youtube.com',
           referer: 'https://www.youtube.com/',
+          'x-youtube-client-name': '1',
+          'x-youtube-client-version': '2.20260401.00.00',
         },
         body: JSON.stringify({
           context: {
@@ -315,17 +319,52 @@ async function searchYouTubeWebApi(query: string, limit = 8): Promise<TrackCandi
 }
 
 /**
- * Searches BOTH YouTube Music Songs (official distributor releases <24h) and YouTube Videos in parallel.
+ * Fallback YouTube HTML search extracting `var ytInitialData = {...};` — catches
+ * underground/noname videos even when InnerTube API returns empty from datacenter IPs.
+ */
+async function searchYouTubeHtmlFallback(query: string, limit = 8): Promise<TrackCandidate[]> {
+  try {
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAQ%253D%253D`,
+      {
+        headers: {
+          'user-agent': BROWSER_USER_AGENT,
+          accept: 'text/html,application/xhtml+xml',
+          'accept-language': 'en-US,en;q=0.9',
+          cookie: 'CONSENT=YES+cb.20230531-04-p0.en+FX+908',
+        },
+      },
+      4000
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+    const match = html.match(/var\s+ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+    if (!match?.[1]) return [];
+    const json = JSON.parse(match[1]);
+    return parseYouTubeWebSearch(json, limit);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Searches BOTH YouTube Music Songs (official releases) and YouTube Videos (underground/fresh <24h uploads).
+ * Falls back to YouTube HTML `ytInitialData` if both InnerTube endpoints return empty.
  */
 export async function searchYouTube(query: string, limit = 12): Promise<TrackCandidate[]> {
   const [ytm, ytw] = await Promise.all([
     searchYouTubeMusicApi(query, limit),
-    searchYouTubeWebApi(query, Math.min(8, limit)),
+    searchYouTubeWebApi(query, Math.min(10, limit)),
   ]);
+
+  let raw = [...ytm, ...ytw];
+  if (raw.length === 0) {
+    raw = await searchYouTubeHtmlFallback(query, Math.min(10, limit));
+  }
 
   const seen = new Set<string>();
   const merged: TrackCandidate[] = [];
-  for (const item of [...ytm, ...ytw]) {
+  for (const item of raw) {
     if (seen.has(item.externalId)) continue;
     seen.add(item.externalId);
     merged.push(item);

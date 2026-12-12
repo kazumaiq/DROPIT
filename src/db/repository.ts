@@ -18,9 +18,32 @@ import type {
   UserRecord,
 } from '../types';
 
+const STYLIZED_CHAR_MAP: Record<string, string> = {
+  ø: 'o',
+  ö: 'o',
+  ó: 'o',
+  ò: 'o',
+  ô: 'o',
+  õ: 'o',
+  ł: 'l',
+  đ: 'd',
+  ð: 'd',
+  þ: 'th',
+  ß: 'ss',
+  æ: 'ae',
+  œ: 'oe',
+  ё: 'е',
+};
+
 export function normalizeQuery(input: string): string {
   return input
     .toLowerCase()
+    // Preserve stylised symbols inside words (FRØZENF!RE -> frozenfire, A$AP -> asap, K3Y -> key)
+    .replace(/(?<=\p{L})!(?=\p{L})/gu, 'i')
+    .replace(/(?<=\p{L})\$(?=\p{L})/gu, 's')
+    .replace(/[øöóòôõłđðþßæœё]/g, (ch) => STYLIZED_CHAR_MAP[ch] ?? ch)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[\u2010-\u2015\-–—_]+/g, ' ')
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')

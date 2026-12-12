@@ -190,5 +190,31 @@ export async function ensureSchema(env: Env): Promise<void> {
     ]);
   }
 
+  // One-time v3 upgrade: purge any poisoned pre-relevance-gate cache rows and upgrade old v1 provider lists
+  const migratedV3 = await env.DB.prepare(
+    `SELECT value FROM settings WHERE key = '_migrated_mp3_v3'`
+  ).first<{ value: string }>();
+
+  if (!migratedV3) {
+    const ts = nowSec();
+    const savedProviders = await env.DB.prepare(
+      `SELECT value FROM settings WHERE key = 'enabledProviders'`
+    ).first<{ value: string }>();
+
+    const ops: D1PreparedStatement[] = [
+      env.DB.prepare(`DELETE FROM track_cache`),
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('_migrated_mp3_v3', '1', ?)`
+      ).bind(ts),
+    ];
+
+    // If an old v1 provider list was saved before YouTube/SkySound/Muzofond/DriveMusic existed, reset to new defaults
+    if (savedProviders?.value && !savedProviders.value.includes('youtube')) {
+      ops.push(env.DB.prepare(`DELETE FROM settings WHERE key = 'enabledProviders'`));
+    }
+
+    await env.DB.batch(ops);
+  }
+
   bootstrapped = true;
 }

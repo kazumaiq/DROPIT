@@ -1,6 +1,7 @@
 import type { Repository } from '../db/repository';
 import {
   downloadTrack,
+  isRelevantTrackMatch,
   rescueSearchForCandidate,
   searchAllProviders,
   selectDiverseCandidates,
@@ -239,6 +240,9 @@ async function downloadAndSendCandidate(
 
   const fileId = sentMsg.audio?.file_id;
   if (fileId) {
+    const safeQuery = isRelevantTrackMatch(candidate, query)
+      ? query
+      : `${candidate.artist} ${candidate.title}`;
     await ctx.repo.saveCachedTrack({
       cacheKey: candidate.cacheKey,
       provider: candidate.provider,
@@ -252,7 +256,7 @@ async function downloadAndSendCandidate(
       fileSize: sentMsg.audio?.file_size || downloaded.size,
       coverUrl: candidate.coverUrl,
       sourceUrl: candidate.sourceUrl,
-      query,
+      query: safeQuery,
     });
   }
 
@@ -276,12 +280,15 @@ async function downloadAndSendCandidate(
 export async function deliverInstantTrack(ctx: DeliveryContext, query: string): Promise<void> {
   await ctx.repo.incrementUserSearch(ctx.user.id);
 
-  // Tier 0: Direct normalized query hit in D1 Telegram file_id cache (MP3 only)
+  // Tier 0: Direct normalized query hit in D1 Telegram file_id cache (MP3 only + strict relevance check)
   const isUrl = /^https?:\/\//i.test(query.trim());
   if (!isUrl) {
     const queryCached = await ctx.repo.findCachedTrackByQuery(query);
     if (queryCached) {
-      if (queryCached.quality.toUpperCase().includes('M4A')) {
+      if (
+        queryCached.quality.toUpperCase().includes('M4A') ||
+        !isRelevantTrackMatch(queryCached, query)
+      ) {
         await ctx.repo.deleteCachedTrack(queryCached.cache_key);
       } else {
         const ok = await sendCachedTrack(ctx, queryCached, { query });
@@ -327,21 +334,42 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
       results
     );
 
+    // Filter to genuinely relevant candidates for auto-drop (never auto-send a wrong artist/track!)
+    const relevantResults = isUrl
+      ? results
+      : results.filter((t) => isRelevantTrackMatch(t, query));
+
+    if (relevantResults.length === 0) {
+      const perPage = ctx.settings.maxResultsPerPage;
+      await ctx.api.editMessageText({
+        chat_id: ctx.chatId,
+        message_id: statusMsg.message_id,
+        text: formatSearchPicker(query, results, 0, perPage, ctx.settings),
+        reply_markup: buildSearchPickerKeyboard(sessionId, results.length, 0, perPage, ctx.settings),
+      });
+      return;
+    }
+
     await ctx.api.editMessageText({
       chat_id: ctx.chatId,
       message_id: statusMsg.message_id,
-      text: formatSearchingStatus(`${results[0].artist} — ${results[0].title}`, ctx.settings, 'download'),
+      text: formatSearchingStatus(
+        `${relevantResults[0].artist} — ${relevantResults[0].title}`,
+        ctx.settings,
+        'download'
+      ),
     });
 
     // Resilient cross-provider MP3 download waterfall (strict 21s + 36-subrequest budget)
     const deadline = Date.now() + 21_000;
-    const candidates = selectDiverseCandidates(results, 6);
+    const candidates = selectDiverseCandidates(relevantResults, 6);
     const triedKeys = new Set<string>();
     let ytFailedCount = 0;
 
     for (let i = 0; i < candidates.length; i++) {
       if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
       const cand = candidates[i];
+      if (!isUrl && !isRelevantTrackMatch(cand, query)) continue;
       if (cand.provider === 'youtube' && ytFailedCount >= 1) {
         continue;
       }
@@ -368,13 +396,14 @@ export async function deliverInstantTrack(ctx: DeliveryContext, query: string): 
     // Relentless rescue search if we still have time & subrequest budget left
     if (Date.now() < deadline - 2_500 && (!musicCtx.budget || musicCtx.budget.remaining >= 6)) {
       const rescueCandidates = await rescueSearchForCandidate(
-        results[0],
+        relevantResults[0],
         ctx.settings.enabledProviders,
         musicCtx,
         triedKeys
       );
       for (const rescue of rescueCandidates.slice(0, 3)) {
         if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
+        if (!isUrl && !isRelevantTrackMatch(rescue, query)) continue;
         try {
           const sent = await downloadAndSendCandidate(ctx, rescue, query, sessionId, musicCtx);
           if (sent) {

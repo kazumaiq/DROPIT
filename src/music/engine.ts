@@ -45,9 +45,88 @@ function extractVersionTags(text: string): string {
   return [...new Set(tags.map((t) => t.replace(/\s+/g, '')))].sort().join(',');
 }
 
+const STOP_WORDS = new Set([
+  'the',
+  'and',
+  'feat',
+  'ft',
+  'with',
+  'for',
+  'from',
+  'official',
+  'audio',
+  'video',
+  'music',
+  'track',
+  'song',
+  'mp3',
+  'original',
+]);
+
+function significantTokens(text: string): string[] {
+  const all = normalizeQuery(text)
+    .split(' ')
+    .filter((t) => t.length >= 2);
+  const filtered = all.filter((t) => !STOP_WORDS.has(t));
+  return filtered.length > 0 ? filtered : all;
+}
+
+function tokenPresent(haystackNorm: string, haystackTokens: string[], token: string): boolean {
+  if (haystackTokens.includes(token)) return true;
+  if (token.length >= 4 && haystackNorm.includes(token)) return true;
+  // Compact match without spaces (e.g. "deaf dude" vs "deafdude" or "frozen fire" vs "frozenfire")
+  if (token.length >= 4 && haystackNorm.replace(/\s+/g, '').includes(token)) return true;
+  return false;
+}
+
+function splitExplicitArtistTitle(rawQuery: string): { left: string; right: string } | null {
+  const m = rawQuery.trim().match(/^(.{2,60}?)\s+[-–—]\s+(.{2,80})$/);
+  if (!m) return null;
+  const left = m[1].trim();
+  const right = m[2].trim();
+  if (!left || !right) return null;
+  return { left, right };
+}
+
+/**
+ * Checks whether a track candidate genuinely matches the user's query (prevents sending
+ * totally unrelated songs like "The Anix — Nothing Lasts Forever" for "FRØZENF!RE - THE LAST ECLIPSE"
+ * or wrong-artist songs like "James Horner — Scorched Earth" for "deaf dude - SCORCHED EARTH").
+ */
+export function isRelevantTrackMatch(
+  track: Pick<TrackCandidate, 'artist' | 'title'>,
+  rawQuery: string
+): boolean {
+  const combinedNorm = normalizeQuery(`${track.artist} ${track.title}`);
+  const combinedTokens = combinedNorm.split(' ').filter(Boolean);
+  if (combinedTokens.length === 0) return false;
+
+  const pair = splitExplicitArtistTitle(rawQuery);
+  if (pair) {
+    const leftTokens = significantTokens(pair.left);
+    const rightTokens = significantTokens(pair.right);
+    const leftHits = leftTokens.filter((t) => tokenPresent(combinedNorm, combinedTokens, t)).length;
+    const rightHits = rightTokens.filter((t) => tokenPresent(combinedNorm, combinedTokens, t)).length;
+
+    // Both sides of "Artist - Title" (in either order) MUST have at least 1 matching significant token
+    if (leftTokens.length > 0 && rightTokens.length > 0) {
+      if (leftHits === 0 || rightHits === 0) return false;
+      return true;
+    }
+  }
+
+  const qTokens = significantTokens(rawQuery);
+  if (qTokens.length === 0) return true;
+  const matched = qTokens.filter((t) => tokenPresent(combinedNorm, combinedTokens, t)).length;
+
+  if (qTokens.length === 1) return matched === 1;
+  if (qTokens.length === 2) return matched >= 2;
+  return matched / qTokens.length >= 0.6;
+}
+
 /**
  * Scores a track candidate against the user's query and optional Deezer/iTunes canonical metadata.
- * Ensures exact studio releases beat covers, snippets, karaoke, and random artist-only matches.
+ * Ensures exact studio releases beat covers, snippets, karaoke, and wrong-artist matches.
  */
 export function scoreTrackCandidate(
   track: TrackCandidate,
@@ -56,30 +135,46 @@ export function scoreTrackCandidate(
   canonical?: CanonicalTrackMeta | null
 ): number {
   const normQ = normalizeQuery(query);
-  const queryTokens = normQ.split(' ').filter((t) => t.length >= 2);
+  const queryTokens = significantTokens(query);
   const combined = normalizeQuery(`${track.artist} ${track.title}`);
+  const combinedTokens = combined.split(' ').filter(Boolean);
   const titleNorm = normalizeQuery(track.title);
   const artistNorm = normalizeQuery(track.artist);
 
   let score = 0;
 
   // Exact or substring match bonuses
-  if (combined === normQ) score += 85;
+  if (combined === normQ) score += 90;
   else if (combined.includes(normQ) || normQ.includes(combined)) score += 45;
-  else if (titleNorm === normQ) score += 50;
+  else if (titleNorm === normQ) score += 45;
 
-  // Token overlap ratio (critical for reversed queries like "You - kazumaiq" vs "kazumaiq - You")
+  // Token overlap ratio (word-boundary aware so "last" doesn't spuriously match "lasts")
   if (queryTokens.length > 0) {
     let matched = 0;
     for (const token of queryTokens) {
-      if (combined.includes(token)) matched++;
+      if (tokenPresent(combined, combinedTokens, token)) matched++;
     }
     const ratio = matched / queryTokens.length;
-    score += ratio * 75;
-    if (matched === queryTokens.length) score += 30;
+    score += ratio * 80;
+    if (matched === queryTokens.length) score += 35;
     else if (queryTokens.length >= 2 && matched < queryTokens.length) {
-      // Penalize partial matches when user gave both artist and title
-      score -= (queryTokens.length - matched) * 28;
+      score -= (queryTokens.length - matched) * 32;
+    }
+  }
+
+  // Explicit "Artist - Title" verification: heavily penalize candidates missing either side
+  const pair = splitExplicitArtistTitle(query);
+  if (pair) {
+    const leftTokens = significantTokens(pair.left);
+    const rightTokens = significantTokens(pair.right);
+    const leftHits = leftTokens.filter((t) => tokenPresent(combined, combinedTokens, t)).length;
+    const rightHits = rightTokens.filter((t) => tokenPresent(combined, combinedTokens, t)).length;
+    if (leftTokens.length > 0 && rightTokens.length > 0) {
+      if (leftHits > 0 && rightHits > 0) {
+        score += 35;
+      } else {
+        score -= 120;
+      }
     }
   }
 
@@ -337,21 +432,30 @@ export async function searchAllProviders(
   let combined = rawCombined;
 
   const hasStrongHit = combined.some(
-    (t) => scoreTrackCandidate(t, cleanedQuery, activeProviders, meta.best) >= 95
+    (t) =>
+      isRelevantTrackMatch(t, trimmed) &&
+      scoreTrackCandidate(t, trimmed, activeProviders, meta.best) >= 95
   );
 
-  // Only retry with canonical/reversed query if we still have plenty of subrequest budget left for downloads
-  if ((!hasStrongHit || combined.length === 0) && (!ctx.budget || ctx.budget.remaining >= 20)) {
+  // Only retry with canonical/folded/reversed query if we still have enough subrequest budget left for downloads
+  if ((!hasStrongHit || combined.length === 0) && (!ctx.budget || ctx.budget.remaining >= 18)) {
     let retryQuery: string | null = null;
     const origNorm = normalizeQuery(cleanedQuery);
 
-    if (meta.best) {
+    // 1. If query had stylized chars (FRØZENF!RE -> frozenfire), try ASCII-folded query first
+    if (origNorm && origNorm !== cleanedQuery.toLowerCase()) {
+      retryQuery = origNorm;
+    }
+
+    // 2. Otherwise try Deezer/iTunes canonical Artist + Title
+    if (!retryQuery && meta.best) {
       const canonQuery = cleanSearchQuery(`${meta.best.artist} ${meta.best.title}`);
       if (canonQuery && normalizeQuery(canonQuery) !== origNorm) {
         retryQuery = canonQuery;
       }
     }
 
+    // 3. Otherwise if user typed `Title - Artist`, try reversed `Artist Title`
     if (!retryQuery) {
       const dashParts = trimmed.match(/^(.{2,60}?)\s+[-–—]\s+(.{2,60})$/);
       if (dashParts) {
@@ -378,15 +482,22 @@ export async function searchAllProviders(
       ? combined.map((t) => enrichTrackWithMetadata(t, meta.items))
       : combined;
 
-  const ranked = enriched
+  const scored = enriched
     .map((track) => ({
       track,
-      score: scoreTrackCandidate(track, cleanedQuery, activeProviders, meta.best),
+      relevant: isRelevantTrackMatch(track, trimmed),
+      score: scoreTrackCandidate(track, trimmed, activeProviders, meta.best),
     }))
-    .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.track);
+    .sort((a, b) => {
+      if (a.relevant !== b.relevant) return a.relevant ? -1 : 1;
+      return b.score - a.score;
+    });
 
-  return deduplicateTracks(ranked).slice(0, 24);
+  // Never pollute results with completely unrelated junk (e.g. score < 15)
+  const relevantOnly = scored.filter((e) => e.relevant);
+  const kept = relevantOnly.length > 0 ? relevantOnly : scored.filter((e) => e.score >= 25);
+
+  return deduplicateTracks(kept.map((e) => e.track)).slice(0, 24);
 }
 
 /**
