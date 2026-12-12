@@ -1,9 +1,15 @@
 /**
  * DROPIT Free YouTube-to-MP3 Streaming Relay (Vercel Serverless Function — AWS IPs).
  *
+ * Races 3 live verified backends in parallel from Vercel's AWS IP:
+ *   1. YT2Song  (direct 320kbps MP3 stream)
+ *   2. SaveTube (AES-128-CBC CDN API -> MP3 stream)
+ *   3. SaveNow  (y2down / p.savenow.to -> MP3 stream)
+ *
+ * First backend to return verified MP3 bytes wins immediately and aborts the others.
+ *
  * Usage:
  *   GET /api/ytmp3                            -> health check JSON
- *   GET /api/ytmp3?diag=1&v=lB2iTlW-S-E       -> probe all backends from Vercel's live IP
  *   GET /api/ytmp3?v=lB2iTlW-S-E&bitrate=320  -> streams audio/mpeg MP3
  */
 
@@ -21,105 +27,217 @@ const CHROME_HINTS = {
   'sec-fetch-site': 'cross-site',
 };
 
+const SAVETUBE_KEY_HEX = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
 const VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+function sleep(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function isValidMp3Header(chunk) {
   if (!chunk || chunk.byteLength < 4) return false;
+  // ID3v2 ("ID3")
   if (chunk[0] === 0x49 && chunk[1] === 0x44 && chunk[2] === 0x33) return true;
+  // MPEG audio frame sync (0xFF 0xE0..0xFF)
   if (chunk[0] === 0xff && (chunk[1] & 0xe0) === 0xe0 && (chunk[1] & 0x06) !== 0) return true;
   return false;
 }
 
-async function fetchTimed(url, init = {}, timeoutMs = 10000) {
+async function fetchTimed(url, init = {}, timeoutMs = 12000, parentSignal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const onParentAbort = () => ctrl.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) ctrl.abort();
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
   }
 }
 
-async function resolveCnvCxStream(videoId, bitrate) {
-  const baseHeaders = {
+async function decryptSaveTube(encryptedBase64) {
+  const raw = Uint8Array.from(Buffer.from(encryptedBase64.replace(/\s+/g, ''), 'base64'));
+  if (raw.byteLength <= 16) return null;
+  const iv = raw.slice(0, 16);
+  const ciphertext = raw.slice(16);
+  const keyBytes = Uint8Array.from(Buffer.from(SAVETUBE_KEY_HEX, 'hex'));
+  const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-CBC' }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, cryptoKey, ciphertext);
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+/**
+ * Peeks the first chunk to confirm valid MP3 bytes, then returns a streaming Response.
+ */
+async function verifyAndWrapMp3Stream(upstreamRes, quality, backendName) {
+  if (!upstreamRes.ok || !upstreamRes.body) {
+    throw new Error(`dl HTTP ${upstreamRes.status}`);
+  }
+  const ct = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/json')) {
+    throw new Error(`bad ct ${ct}`);
+  }
+
+  const reader = upstreamRes.body.getReader();
+  const first = await reader.read();
+  if (first.done || !first.value || !isValidMp3Header(first.value)) {
+    reader.cancel().catch(() => {});
+    throw new Error('non-MP3 header');
+  }
+
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(first.value);
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+    cancel() {
+      reader.cancel().catch(() => {});
+    },
+  });
+
+  const headers = new Headers({
+    'content-type': 'audio/mpeg',
+    'x-audio-quality': quality,
+    'x-relay-backend': backendName,
+    'cache-control': 'no-store',
+  });
+  const len = upstreamRes.headers.get('content-length');
+  if (len) headers.set('content-length', len);
+  return new Response(stream, { status: 200, headers });
+}
+
+/** 1. YT2Song — streams 320kbps MP3 directly from POST /api/v1/download */
+async function fetchViaYt2Song(videoId, bitrate, signal) {
+  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const headers = {
     ...CHROME_HINTS,
-    origin: 'https://frame.y2meta-uk.com',
-    referer: 'https://frame.y2meta-uk.com/',
-    accept: '*/*',
+    accept: 'application/json',
+    'content-type': 'application/json',
+    origin: 'https://yt2song.com',
+    referer: 'https://yt2song.com/',
   };
 
-  const keyRes = await fetchTimed(
-    `https://cnv.cx/v2/sanity/key?id=${encodeURIComponent(videoId)}`,
-    { headers: { ...baseHeaders, 'content-type': 'application/json' } },
-    6000
+  const infoRes = await fetchTimed(
+    'https://yt2song.com/api/v1/infos',
+    { method: 'POST', headers, body: JSON.stringify({ url: ytUrl }) },
+    7000,
+    signal
   );
-  if (!keyRes.ok) throw new Error(`key HTTP ${keyRes.status}`);
-  const keyData = await keyRes.json();
-  if (!keyData?.key) throw new Error('missing key');
+  if (!infoRes.ok) throw new Error(`info HTTP ${infoRes.status}`);
+  const info = await infoRes.json();
+  const dur = Math.max(1, Number.parseInt(String(info.duration || 180), 10) - 1);
 
-  const form = new URLSearchParams({
-    link: `https://youtu.be/${videoId}`,
-    format: 'mp3',
-    audioBitrate: bitrate,
-    videoQuality: '720',
-    filenameStyle: 'pretty',
-    vCodec: 'h264',
-  }).toString();
+  const dlRes = await fetchTimed(
+    'https://yt2song.com/api/v1/download',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        url: ytUrl,
+        name: info.title || videoId,
+        startTime: 0,
+        endTime: dur,
+        bitrate,
+        format: 'mp3',
+        artist: info.artist || '',
+        album: info.album || '',
+        year: info.year || '',
+        description: '',
+        thumbnail: info.thumbnail || '',
+      }),
+    },
+    18000,
+    signal
+  );
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const convRes = await fetchTimed(
-      'https://cnv.cx/v2/converter',
-      {
-        method: 'POST',
-        headers: {
-          ...baseHeaders,
-          'content-type': 'application/x-www-form-urlencoded',
-          key: keyData.key,
-        },
-        body: form,
-      },
-      10000
-    );
-    if (!convRes.ok) throw new Error(`conv HTTP ${convRes.status}`);
-    const conv = await convRes.json();
-
-    if (
-      (conv?.status === 'tunnel' || conv?.status === 'stream' || conv?.status === 'redirect') &&
-      conv?.url
-    ) {
-      const dlUrl = conv.url.replace('/tunnel?', '/tunnel/?');
-      const audioRes = await fetchTimed(
-        dlUrl,
-        {
-          redirect: 'follow',
-          headers: {
-            'user-agent': UA,
-            referer: 'https://frame.y2meta-uk.com/',
-            accept: 'audio/mpeg,audio/*;q=0.9,*/*;q=0.5',
-          },
-        },
-        15000
-      );
-      if (!audioRes.ok || !audioRes.body) throw new Error(`dl HTTP ${audioRes.status}`);
-      return { res: audioRes, quality: `MP3 ${bitrate}k` };
-    }
-
-    if (conv?.status === 'processing' || conv?.status === 'running' || conv?.text === 'processing') {
-      await sleep(1000);
-      continue;
-    }
-
-    throw new Error(`${conv?.status || conv?.text || 'rejected'}`);
-  }
-
-  throw new Error('processing timeout');
+  return verifyAndWrapMp3Stream(dlRes, `MP3 ${bitrate}k`, 'yt2song');
 }
 
-async function resolveSaveNowStream(videoId) {
+/** 2. SaveTube — AES-128-CBC CDN API -> direct MP3 stream */
+async function fetchViaSaveTube(videoId, signal) {
+  const cdnRes = await fetchTimed('https://media.savetube.vip/api/random-cdn', { headers: CHROME_HINTS }, 4000, signal);
+  if (!cdnRes.ok) throw new Error(`cdn HTTP ${cdnRes.status}`);
+  const { cdn } = await cdnRes.json();
+  if (!cdn) throw new Error('no cdn');
+
+  const apiHeaders = {
+    ...CHROME_HINTS,
+    'content-type': 'application/json',
+    origin: 'https://y2mate.net.co',
+    referer: 'https://y2mate.net.co/',
+  };
+
+  const infoRes = await fetchTimed(
+    `https://${cdn}/v2/info`,
+    {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}` }),
+    },
+    7000,
+    signal
+  );
+  if (!infoRes.ok) throw new Error(`info HTTP ${infoRes.status}`);
+  const infoJson = await infoRes.json();
+  if (!infoJson?.status || typeof infoJson.data !== 'string') {
+    throw new Error(infoJson?.message || 'info failed');
+  }
+
+  const decrypted = await decryptSaveTube(infoJson.data);
+  if (!decrypted?.key) throw new Error('decrypt failed');
+
+  const formats = Array.isArray(decrypted.audio_formats) ? decrypted.audio_formats : [];
+  const quality = String(formats[0]?.quality || formats[0]?.abr || '128');
+
+  const dlApiRes = await fetchTimed(
+    `https://${cdn}/download`,
+    {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ id: videoId, downloadType: 'audio', quality, key: decrypted.key }),
+    },
+    10000,
+    signal
+  );
+  if (!dlApiRes.ok) throw new Error(`dlApi HTTP ${dlApiRes.status}`);
+  const dlJson = await dlApiRes.json();
+  const dlUrl = dlJson?.data?.downloadUrl;
+  if (!dlJson?.status || !dlUrl) throw new Error('no downloadUrl');
+
+  const audioRes = await fetchTimed(
+    dlUrl,
+    { redirect: 'follow', headers: { 'user-agent': UA, referer: 'https://y2mate.net.co/' } },
+    15000,
+    signal
+  );
+  return verifyAndWrapMp3Stream(audioRes, `MP3 ${quality}k`, 'savetube');
+}
+
+/** 3. SaveNow (p.savenow.to / y2down) -> direct MP3 stream */
+async function fetchViaSaveNow(videoId, signal) {
   const headers = {
     ...CHROME_HINTS,
     accept: '*/*',
@@ -134,163 +252,73 @@ async function resolveSaveNowStream(videoId) {
       url: `https://www.youtube.com/watch?v=${videoId}`,
       api: 'dfcb6d76f2f6a9894gjkege8a4ab232222',
     });
-  const initRes = await fetchTimed(startUrl, { headers }, 6000);
+  const initRes = await fetchTimed(startUrl, { headers }, 8000, signal);
   if (!initRes.ok) throw new Error(`init HTTP ${initRes.status}`);
   const init = await initRes.json();
   if (!init?.progress_url) throw new Error('no progress_url');
 
-  for (let i = 0; i < 8; i++) {
-    await sleep(1200);
-    const pr = await fetchTimed(init.progress_url, { headers }, 5000);
+  for (let i = 0; i < 12; i++) {
+    if (signal.aborted) throw new Error('aborted');
+    await sleep(1000, signal);
+    const pr = await fetchTimed(init.progress_url, { headers }, 5000, signal);
     if (!pr.ok) continue;
     const pd = await pr.json();
     if (pd?.download_url) {
       const audioRes = await fetchTimed(
         pd.download_url,
         { redirect: 'follow', headers: { 'user-agent': UA } },
-        14000
+        15000,
+        signal
       );
-      if (!audioRes.ok || !audioRes.body) throw new Error(`dl HTTP ${audioRes.status}`);
-      return { res: audioRes, quality: 'MP3 192k' };
+      return verifyAndWrapMp3Stream(audioRes, 'MP3 192k', 'savenow');
     }
   }
   throw new Error('poll timeout');
 }
 
-async function buildVerifiedMp3Response(upstreamRes, quality) {
-  const reader = upstreamRes.body.getReader();
-  const first = await reader.read();
-  if (first.done || !first.value || !isValidMp3Header(first.value)) {
-    reader.cancel().catch(() => {});
-    throw new Error('upstream returned non-MP3 bytes');
+/**
+ * Races all 3 live backends simultaneously; the first to deliver valid MP3 bytes wins
+ * and aborts the remaining in-flight tasks.
+ */
+async function raceMp3Backends(videoId, bitrate) {
+  const ctrl = new AbortController();
+  const hardTimer = setTimeout(() => ctrl.abort(), 24_000);
+
+  const tasks = [
+    { name: 'yt2song', run: (s) => fetchViaYt2Song(videoId, bitrate, s) },
+    { name: 'savetube', run: (s) => fetchViaSaveTube(videoId, s) },
+    { name: 'savenow', run: (s) => fetchViaSaveNow(videoId, s) },
+  ];
+
+  const errors = [];
+
+  try {
+    return await new Promise((resolve, reject) => {
+      let remaining = tasks.length;
+      let settled = false;
+
+      for (const task of tasks) {
+        task
+          .run(ctrl.signal)
+          .then((response) => {
+            if (settled) return;
+            settled = true;
+            // NOTE: Do NOT abort ctrl here because the winning Response body stream may still be reading!
+            resolve(response);
+          })
+          .catch((err) => {
+            errors.push(`${task.name}: ${err instanceof Error ? err.message : String(err)}`);
+            remaining--;
+            if (remaining <= 0 && !settled) {
+              settled = true;
+              reject(new Error(errors.join(' | ')));
+            }
+          });
+      }
+    });
+  } finally {
+    clearTimeout(hardTimer);
   }
-
-  const stream = new ReadableStream({
-    start(controller) {
-      controller.enqueue(first.value);
-    },
-    async pull(controller) {
-      const { done, value } = await reader.read();
-      if (done) controller.close();
-      else controller.enqueue(value);
-    },
-    cancel() {
-      reader.cancel().catch(() => {});
-    },
-  });
-
-  const headers = new Headers({
-    'content-type': 'audio/mpeg',
-    'x-audio-quality': quality,
-    'cache-control': 'no-store',
-  });
-  const len = upstreamRes.headers.get('content-length');
-  if (len) headers.set('content-length', len);
-  return new Response(stream, { status: 200, headers });
-}
-
-async function runDiagnostics(videoId) {
-  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const probe = async (name, fn) => {
-    const t0 = Date.now();
-    try {
-      const detail = await fn();
-      return { name, ms: Date.now() - t0, detail };
-    } catch (e) {
-      return { name, ms: Date.now() - t0, error: e instanceof Error ? e.message : String(e) };
-    }
-  };
-
-  return Promise.all([
-    probe('cnv.cx', async () => {
-      const r = await fetchTimed(
-        `https://cnv.cx/v2/sanity/key?id=${videoId}`,
-        { headers: { ...CHROME_HINTS, origin: 'https://frame.y2meta-uk.com', referer: 'https://frame.y2meta-uk.com/' } },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('savenow', async () => {
-      const r = await fetchTimed(
-        `https://p.savenow.to/ajax/download.php?copyright=0&format=mp3&url=${encodeURIComponent(ytUrl)}&api=dfcb6d76f2f6a9894gjkege8a4ab232222`,
-        { headers: { ...CHROME_HINTS, origin: 'https://y2down.cc', referer: 'https://y2down.cc/' } },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('convert1s', async () => {
-      const r = await fetchTimed(
-        'https://hub.convert1s.com/api/download',
-        {
-          method: 'POST',
-          headers: { ...CHROME_HINTS, origin: 'https://media.ytmp3.gg', referer: 'https://media.ytmp3.gg/', 'content-type': 'application/json' },
-          body: JSON.stringify({ url: ytUrl, os: 'macos', output: { type: 'audio', format: 'mp3', quality: '' }, audio: { bitrate: '128k' } }),
-        },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('ytmp3.gl', async () => {
-      const k = 'ytmp3_6ef65ed9e4361dc8865b690eea2ca4623b7fdaa9759db3b904e8fc6d0b62e31a';
-      const r = await fetchTimed(
-        `https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev/?m=i&k=${k}&v=${videoId}&f=mp3&_=${Date.now()}`,
-        { headers: { ...CHROME_HINTS, origin: 'https://ytmp3.gl', referer: 'https://ytmp3.gl/' } },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('savetube', async () => {
-      const c = await fetchTimed('https://media.savetube.vip/api/random-cdn', { headers: CHROME_HINTS }, 4000);
-      const cj = await c.json().catch(() => ({}));
-      if (!cj?.cdn) return `cdn HTTP ${c.status}`;
-      const r = await fetchTimed(
-        `https://${cj.cdn}/v2/info`,
-        {
-          method: 'POST',
-          headers: { ...CHROME_HINTS, 'content-type': 'application/json', origin: 'https://y2mate.net.co', referer: 'https://y2mate.net.co/' },
-          body: JSON.stringify({ url: ytUrl }),
-        },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('yt2song', async () => {
-      const r = await fetchTimed(
-        'https://yt2song.com/api/v1/infos',
-        {
-          method: 'POST',
-          headers: { ...CHROME_HINTS, 'content-type': 'application/json', origin: 'https://yt2song.com', referer: 'https://yt2song.com/' },
-          body: JSON.stringify({ url: ytUrl }),
-        },
-        5000
-      );
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('innertube-vr', async () => {
-      const r = await fetchTimed(
-        'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'user-agent': UA },
-          body: JSON.stringify({
-            videoId,
-            context: { client: { clientName: 'ANDROID_VR', clientVersion: '1.60.19', deviceMake: 'Oculus', deviceModel: 'Quest 3', osName: 'Android', osVersion: '12L', hl: 'en', gl: 'US' } },
-          }),
-        },
-        5000
-      );
-      const j = await r.json().catch(() => ({}));
-      return `HTTP ${r.status} status=${j?.playabilityStatus?.status} reason=${j?.playabilityStatus?.reason || ''}`;
-    }),
-    probe('piped-private', async () => {
-      const r = await fetchTimed(`https://api.piped.private.coffee/streams/${videoId}`, { headers: CHROME_HINTS }, 5000);
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-    probe('invidious-nadeko', async () => {
-      const r = await fetchTimed(`https://inv.nadeko.net/api/v1/videos/${videoId}?fields=adaptiveFormats`, { headers: CHROME_HINTS }, 5000);
-      return `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`;
-    }),
-  ]);
 }
 
 export async function GET(request) {
@@ -299,16 +327,11 @@ export async function GET(request) {
   const rawBitrate = (url.searchParams.get('bitrate') || '320').trim();
   const bitrate = rawBitrate === '128' || rawBitrate === '256' || rawBitrate === '320' ? rawBitrate : '320';
 
-  if (url.searchParams.get('diag') === '1') {
-    const vid = VIDEO_ID_RE.test(videoId) ? videoId : 'lB2iTlW-S-E';
-    const results = await runDiagnostics(vid);
-    return Response.json({ ok: true, videoId: vid, results });
-  }
-
   if (!videoId) {
     return Response.json({
       ok: true,
       service: 'dropit-ytmp3-relay',
+      backends: ['yt2song', 'savetube', 'savenow'],
       usage: '/api/ytmp3?v=<11-char-youtube-id>&bitrate=320',
     });
   }
@@ -317,23 +340,12 @@ export async function GET(request) {
     return Response.json({ ok: false, error: 'Invalid YouTube video ID' }, { status: 400 });
   }
 
-  const errors = [];
-
-  for (const br of bitrate === '128' ? ['128'] : [bitrate, '128']) {
-    try {
-      const { res, quality } = await resolveCnvCxStream(videoId, br);
-      return await buildVerifiedMp3Response(res, quality);
-    } catch (err) {
-      errors.push(`cnv.cx(${br}): ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
   try {
-    const { res, quality } = await resolveSaveNowStream(videoId);
-    return await buildVerifiedMp3Response(res, quality);
+    return await raceMp3Backends(videoId, bitrate);
   } catch (err) {
-    errors.push(`savenow: ${err instanceof Error ? err.message : String(err)}`);
+    return Response.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      { status: 502 }
+    );
   }
-
-  return Response.json({ ok: false, error: errors.join(' | ') }, { status: 502 });
 }

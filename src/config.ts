@@ -66,7 +66,7 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = {
     'audius',
     'youtube',
   ],
-  customAudioApiUrl: '',
+  customAudioApiUrl: 'https://dropitkaz.vercel.app',
   autoDeleteSearching: true,
   maxResultsPerPage: 8,
   allowKeywordTrigger: true,

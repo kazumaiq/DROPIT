@@ -913,7 +913,7 @@ async function downloadViaRelay(
           accept: 'audio/mpeg,audio/*;q=0.9,*/*;q=0.5',
         },
       },
-      14_500
+      17_000
     );
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
@@ -956,11 +956,11 @@ export async function downloadYouTubeTrack(
   const titleHint = `${track.artist} - ${track.title}`;
   const budget = ctx?.budget;
 
-  // Priority #0 (1 subrequest, max 15s): Vercel / custom MP3 relay (runs on non-CF IP)
+  // Priority #0 (1 subrequest, max 17.5s): Vercel / custom MP3 relay (runs on non-CF IP)
   if (ctx?.customApiUrl?.trim() && (!budget || budget.spend(1))) {
     const relayAudio = await raceAbortableWave(
       [{ name: 'relay', run: (s) => downloadViaRelay(videoId, bitrate, ctx.customApiUrl!, s) }],
-      15_000
+      17_500
     );
     if (relayAudio) return relayAudio;
   }
