@@ -564,8 +564,10 @@ export async function deliverSessionTrack(
         musicCtx,
         triedKeys
       );
+      const candidateMatchQuery = `${candidate.artist} - ${candidate.title}`;
       for (const rescue of rescueCandidates.slice(0, 3)) {
         if (Date.now() > deadline || (musicCtx.budget && musicCtx.budget.remaining < 2)) break;
+        if (!isRelevantTrackMatch(rescue, candidateMatchQuery)) continue;
         const ok = await downloadAndSendCandidate(ctx, rescue, session.query, sessionId, musicCtx);
         if (ok) {
           if (shouldAutoDeleteStatus(ctx)) {

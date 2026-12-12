@@ -547,17 +547,19 @@ export async function rescueSearchForCandidate(
     targets.map((p) => searchSingleProvider(p, rescueQuery, ctx, 5))
   );
 
+  const strictMatchQuery = `${primaryArtist} - ${failedTrack.title}`;
   const raw: TrackCandidate[] = [];
   for (const r of settled) {
     if (r.status === 'fulfilled') {
       for (const item of r.value) {
-        if (!excludeKeys.has(item.cacheKey)) {
-          raw.push({
-            ...item,
-            coverUrl: item.coverUrl ?? failedTrack.coverUrl,
-            duration: item.duration > 0 ? item.duration : failedTrack.duration,
-          });
-        }
+        if (excludeKeys.has(item.cacheKey)) continue;
+        // Never substitute an unrelated track (e.g. "Lastlings - Last Breath" for "FRØZENF!RE - the last eclipse")
+        if (!isRelevantTrackMatch(item, strictMatchQuery)) continue;
+        raw.push({
+          ...item,
+          coverUrl: item.coverUrl ?? failedTrack.coverUrl,
+          duration: item.duration > 0 ? item.duration : failedTrack.duration,
+        });
       }
     }
   }
@@ -567,7 +569,7 @@ export async function rescueSearchForCandidate(
   const ranked = raw
     .map((track) => ({
       track,
-      score: scoreTrackCandidate(track, rescueQuery, targets),
+      score: scoreTrackCandidate(track, strictMatchQuery, targets),
     }))
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.track);

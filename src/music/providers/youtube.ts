@@ -601,7 +601,7 @@ async function convertViaCnvCx(
     const keyRes = await fetchWithTimeout(
       `https://cnv.cx/v2/sanity/key?id=${encodeURIComponent(videoId)}`,
       { headers: { ...baseHeaders, 'content-type': 'application/json' }, signal },
-      3500
+      5000
     );
     if (!keyRes.ok) return { audio: null, reason: `key HTTP ${keyRes.status}` };
     const keyData = (await keyRes.json()) as { key?: string };
@@ -616,7 +616,7 @@ async function convertViaCnvCx(
       vCodec: 'h264',
     }).toString();
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       if (signal.aborted) return { audio: null, reason: 'timeout' };
       const convRes = await fetchWithTimeout(
         'https://cnv.cx/v2/converter',
@@ -630,7 +630,7 @@ async function convertViaCnvCx(
           },
           body: form,
         },
-        4500
+        8000
       );
       if (!convRes.ok) return { audio: null, reason: `conv HTTP ${convRes.status}` };
       const conv = (await convRes.json()) as { status?: string; url?: string; text?: string };
@@ -644,7 +644,7 @@ async function convertViaCnvCx(
           dlUrl,
           { referer: 'https://frame.y2meta-uk.com/' },
           signal,
-          5500
+          10000
         );
         return bytes
           ? { audio: makeMp3Result(bytes, `MP3 ${bitrate}k`) }
@@ -897,20 +897,20 @@ export async function downloadYouTubeTrack(
   const titleHint = `${track.artist} - ${track.title}`;
   const budget = ctx?.budget;
 
-  // Wave 1 (max 6.5s, ~7 fetches): 3 fastest low-subrequest MP3 backends
+  // Wave 1 (max 13s, ~8 fetches): 3 fastest low-subrequest MP3 backends (gives cnv.cx enough time to transcode + stream 8MB 320k MP3)
   if (!budget || budget.spend(8)) {
     const wave1 = await raceAbortableWave(
       [
-        { name: 'gdstudio', run: (s) => downloadViaGdStudio(videoId, bitrate, s) },
         { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, bitrate, s) },
+        { name: 'gdstudio', run: (s) => downloadViaGdStudio(videoId, bitrate, s) },
         { name: 'yt2song', run: (s) => convertViaYt2Song(videoId, track, bitrate, s) },
       ],
-      6500
+      13_000
     );
     if (wave1) return wave1;
   }
 
-  // Wave 2 (max 6.5s, ~9 fetches): 3 independent fallback MP3 backends
+  // Wave 2 (max 8s, ~10 fetches): 3 independent fallback MP3 backends
   if (!budget || budget.spend(10)) {
     return raceAbortableWave(
       [
@@ -918,7 +918,7 @@ export async function downloadYouTubeTrack(
         { name: 'savetube', run: (s) => convertViaSaveTube(videoId, s) },
         { name: 'cnvmp3', run: (s) => convertViaCnvMp3(videoId, titleHint, preferredQuality, s) },
       ],
-      6500
+      8_000
     );
   }
 
@@ -947,8 +947,8 @@ export async function diagnoseMp3Backends(
   };
 
   const backends: Array<{ name: string; run: (s: AbortSignal) => Promise<ConverterOutcome> }> = [
-    { name: 'GDStudio', run: (s) => downloadViaGdStudio(videoId, '320', s) },
     { name: 'cnv.cx', run: (s) => convertViaCnvCx(videoId, '320', s) },
+    { name: 'GDStudio', run: (s) => downloadViaGdStudio(videoId, '320', s) },
     { name: 'YT2Song', run: (s) => convertViaYt2Song(videoId, dummyTrack, '320', s) },
     { name: 'Odesli->Spotify/SC', run: (s) => downloadViaOdesliBridge(videoId, ctx, s) },
     { name: 'SaveTube', run: (s) => convertViaSaveTube(videoId, s) },
@@ -956,7 +956,7 @@ export async function diagnoseMp3Backends(
   ];
 
   const controller = new AbortController();
-  const hardTimer = setTimeout(() => controller.abort(), 8500);
+  const hardTimer = setTimeout(() => controller.abort(), 13_000);
   try {
     return await Promise.all(
       backends.map(async (b): Promise<Mp3BackendDiag> => {

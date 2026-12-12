@@ -728,6 +728,12 @@ https://cdn.example.com/seg2.mp3
     ).toBe(false);
     expect(
       isRelevantTrackMatch(
+        { artist: 'Lastlings', title: 'Last Breath' },
+        'FRØZENF!RE - the last eclipse'
+      )
+    ).toBe(false);
+    expect(
+      isRelevantTrackMatch(
         { artist: 'James Horner', title: 'Scorched Earth' },
         'deaf dude - SCORCHED EARTH'
       )
