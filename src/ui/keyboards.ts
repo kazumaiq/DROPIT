@@ -8,6 +8,38 @@ import type {
 } from '../types';
 import { makeBtn } from './emoji';
 
+export function buildAddToChatUrl(botUsername: string): string {
+  return `https://t.me/${botUsername}?startgroup=true&admin=delete_messages+invite_users`;
+}
+
+export function buildAddToChatGuideKeyboard(
+  botUsername: string | undefined,
+  settings: BotSettings
+): InlineKeyboardMarkup {
+  const p = settings.premiumEmojiEnabled;
+  const rows: InlineKeyboardButton[][] = [];
+  if (botUsername) {
+    rows.push([
+      makeBtn({
+        text: 'Добавить бота в чат (админом)',
+        emoji: 'ADD_PEOPLE',
+        premiumEnabled: p,
+        style: 'primary',
+        url: buildAddToChatUrl(botUsername),
+      }),
+    ]);
+  }
+  rows.push([
+    makeBtn({
+      text: 'Назад в меню',
+      emoji: 'BACK',
+      premiumEnabled: p,
+      callback_data: 'u:home',
+    }),
+  ]);
+  return { inline_keyboard: rows };
+}
+
 export function buildWelcomeKeyboard(
   botUsername: string | undefined,
   channelUrl: string,
@@ -20,14 +52,23 @@ export function buildWelcomeKeyboard(
   if (botUsername) {
     rows.push([
       makeBtn({
-        text: 'Добавить бота в чат',
+        text: 'Добавить в чат (админом)',
         emoji: 'ADD_PEOPLE',
         premiumEnabled: p,
         style: 'primary',
-        url: `https://t.me/${botUsername}?startgroup=true`,
+        url: buildAddToChatUrl(botUsername),
       }),
     ]);
   }
+
+  rows.push([
+    makeBtn({
+      text: 'Как добавить в чат',
+      emoji: 'INFO',
+      premiumEnabled: p,
+      callback_data: 'u:add_guide',
+    }),
+  ]);
 
   rows.push([
     makeBtn({

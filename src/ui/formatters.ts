@@ -46,12 +46,14 @@ export function formatWelcomeDm(
   const lines = [
     `${em('DIAMOND_SPARKLE', p)} <b>${escapeHtml(botName)}</b> — музыка без рекламы`,
     ``,
-    `Привет, <b>${name}</b>! Нахожу и мгновенно отправляю треки прямо в личку и в любые групповые чаты.`,
+    `Привет, <b>${name}</b>! Нахожу и мгновенно отправляю треки в MP3 прямо в личку и в любые групповые чаты.`,
     ``,
     `<blockquote>${em('MUSIC', p)} <b>В группе:</b> напиши <code>track Kordhell</code> или <code>трек название</code>`,
     `${em('SEARCH', p)} <b>Выбор версии:</b> <code>поиск название</code> или <code>/search</code>`,
     `${em('LIGHTNING', p)} <b>В личке:</b> просто отправь название трека или ссылку YouTube / SoundCloud`,
     `${em('SHIELD_CHECK', p)} <b>Чистый чат:</b> никаких рекламных постов и спама</blockquote>`,
+    ``,
+    `${em('WARNING', p)} <b>Для работы в чате:</b> добавь бота и <b>обязательно выдай ему права администратора</b> (см. кнопку <i>«Как добавить в чат»</i>).`,
   ];
 
   if (isAdmin) {
@@ -64,7 +66,7 @@ export function formatWelcomeDm(
   return lines.join('\n');
 }
 
-export function formatGroupWelcome(
+export function formatAddToChatGuide(
   botName: string,
   botUsername: string | undefined,
   settings: BotSettings
@@ -72,12 +74,45 @@ export function formatGroupWelcome(
   const p = settings.premiumEmojiEnabled;
   const mention = botUsername ? `@${escapeHtml(botUsername)}` : `<b>${escapeHtml(botName)}</b>`;
   return [
+    `${em('ADD_PEOPLE', p)} <b>Как добавить ${escapeHtml(botName)} в чат</b>`,
+    ``,
+    `<blockquote><b>1.</b> Нажми кнопку <b>«Добавить бота в чат (админом)»</b> ниже и выбери нужную группу.`,
+    `<b>2.</b> <b>Обязательно назначь бота администратором чата</b> — подтверди выдачу прав администратора при добавлении (или открой <i>Настройки чата → Администраторы → Добавить администратора → ${mention}</i>).`,
+    `<b>3.</b> Готово! Просто напиши в чате <code>track название</code> или <code>трек название</code> — бот сразу скинет MP3.</blockquote>`,
+    ``,
+    `<blockquote>${em('SHIELD_WARN', p)} <b>Зачем боту права администратора?</b>`,
+    `• Без прав админа Telegram скрывает обычные сообщения <code>track ...</code> и бот не сможет на них реагировать.`,
+    `• Права на удаление сообщений нужны, чтобы бот аккуратно убирал временные статусы «Ищу…» и не засорял чат.</blockquote>`,
+    ``,
+    `${em('SETTINGS', p)} После добавления админы группы могут настроить стиль карточек и режим выдачи командой <code>/settings</code>.`,
+  ].join('\n');
+}
+
+export function formatGroupWelcome(
+  botName: string,
+  botUsername: string | undefined,
+  settings: BotSettings,
+  isBotAdmin = false
+): string {
+  const p = settings.premiumEmojiEnabled;
+  const mention = botUsername ? `@${escapeHtml(botUsername)}` : `<b>${escapeHtml(botName)}</b>`;
+  const adminNotice = isBotAdmin
+    ? `${em('VERIFY', p)} <b>Права администратора выданы</b> — бот полностью готов к работе!`
+    : [
+        `<blockquote>${em('WARNING', p)} <b>Важно: выдай боту права администратора!</b>`,
+        `Открой <i>Настройки чата → Администраторы → Добавить → ${mention}</i>.`,
+        `Без прав админа Telegram скрывает сообщения <code>track ...</code> и бот не сможет отвечать и убирать статусы загрузки.</blockquote>`,
+      ].join('\n');
+
+  return [
     `${em('DIAMOND_SPARKLE', p)} <b>${escapeHtml(botName)} подключён к чату!</b>`,
+    ``,
+    adminNotice,
     ``,
     `<blockquote>${em('DOWNLOAD_MUSIC', p)} <b>Мгновенный трек:</b> <code>track название</code> или <code>трек название</code>`,
     `${em('LIST', p)} <b>Список версий:</b> <code>поиск название</code> или <code>/search название</code>`,
     `${em('LIGHTNING', p)} <b>Через упоминание:</b> <code>${mention} название</code>`,
-    `${em('SHIELD_CHECK', p)} <b>Ноль рекламы</b> — только чистая музыка и аккуратное оформление</blockquote>`,
+    `${em('SHIELD_CHECK', p)} <b>Ноль рекламы</b> — только чистая музыка в MP3</blockquote>`,
     ``,
     `${em('SETTINGS', p)} Админы чата могут настроить формат и режим командой <code>/settings</code>`,
   ].join('\n');
@@ -94,13 +129,16 @@ export function formatHelpMessage(
     `${em('INFO', p)} <b>Справка · ${escapeHtml(botName)}</b>`,
     ``,
     `<blockquote>${em('DOWNLOAD_MUSIC', p)} <b>Основные команды</b>`,
-    `• <code>track название</code> / <code>трек название</code> — сразу прислать трек`,
+    `• <code>track название</code> / <code>трек название</code> — сразу прислать MP3`,
     `• <code>поиск название</code> / <code>/search название</code> — выбрать из списка`,
     `• <code>/top</code> — популярные треки в боте`,
     `• <code>/fav</code> — твои сохранённые треки`,
     `• <code>/history</code> — последние прослушивания`,
     `• <code>/profile</code> — твоя статистика`,
     `• <code>/settings</code> — настройки (для ЛС и для админов чата)</blockquote>`,
+    ``,
+    `<blockquote>${em('ADD_PEOPLE', p)} <b>Добавление в групповой чат</b>`,
+    `• Добавь бота в группу и <b>обязательно назначь его администратором</b> — без прав админа Telegram скрывает команды <code>track ...</code> и не даёт удалять статусы загрузки.</blockquote>`,
     ``,
     `<blockquote>${em('SPARKLES', p)} <b>Фишки</b>`,
     `• <b>Инлайн-режим:</b> введи <code>${inlineHint}</code> в любом чате`,

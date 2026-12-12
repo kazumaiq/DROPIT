@@ -18,6 +18,7 @@ import type {
 } from '../types';
 import { em } from '../ui/emoji';
 import {
+  formatAddToChatGuide,
   formatBannedMessage,
   formatChatSettingsMessage,
   formatFavoritesMessage,
@@ -33,6 +34,7 @@ import {
   formatWelcomeDm,
 } from '../ui/formatters';
 import {
+  buildAddToChatGuideKeyboard,
   buildChatSettingsKeyboard,
   buildGroupWelcomeKeyboard,
   buildQuickNumberKeyboard,
@@ -100,10 +102,11 @@ export async function handleMyChatMember(
   if (joined) {
     const me = await api.getMe().catch(() => null);
     const channelUrl = await getPrimaryChannelUrl(repo, env);
+    const isBotAdmin = newStatus === 'administrator';
     try {
       await api.sendMessage({
         chat_id: update.chat.id,
-        text: formatGroupWelcome(getBotName(env), me?.username, settings),
+        text: formatGroupWelcome(getBotName(env), me?.username, settings, isBotAdmin),
         reply_markup: buildGroupWelcomeKeyboard(channelUrl, settings),
       });
     } catch {
@@ -558,6 +561,18 @@ export async function handleUserCallback(
       message_id: msg.message_id,
       text: formatWelcomeDm(getBotName(env), cb.from, settings, isAdmin),
       reply_markup: buildWelcomeKeyboard(me?.username, channelUrl, settings, isAdmin),
+    });
+    return;
+  }
+
+  if (data === 'u:add_guide') {
+    const me = await api.getMe().catch(() => null);
+    await api.answerCallbackQuery(cb.id);
+    await api.editMessageText({
+      chat_id: chatId,
+      message_id: msg.message_id,
+      text: formatAddToChatGuide(getBotName(env), me?.username, settings),
+      reply_markup: buildAddToChatGuideKeyboard(me?.username, settings),
     });
     return;
   }
